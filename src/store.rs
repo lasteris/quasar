@@ -1,6 +1,6 @@
 use crate::{
     cli::Wakeup,
-    model::{Chat, Group, Message, Project, Workspace},
+    model::{AppSettings, Chat, Group, Message, Project, PromptTemplate, Workspace},
 };
 use anyhow::{Context, Result, ensure};
 use redb::{Database, ReadableTable, TableDefinition};
@@ -25,6 +25,16 @@ struct Metadata {
     selected_chat: Option<String>,
     sidebar_hidden: Option<bool>,
     light_theme: Option<bool>,
+    #[serde(default)]
+    sidebar_width: Option<f32>,
+    #[serde(default)]
+    show_archived: Option<bool>,
+    #[serde(default)]
+    split_chat: Option<String>,
+    #[serde(default)]
+    templates: Vec<PromptTemplate>,
+    #[serde(default)]
+    settings: AppSettings,
     groups: Vec<String>,
     projects: Vec<String>,
     chats: Vec<String>,
@@ -76,6 +86,11 @@ impl Store {
             selected_chat: None,
             sidebar_hidden: false,
             light_theme: false,
+            sidebar_width: None,
+            show_archived: false,
+            split_chat: None,
+            templates: Vec::new(),
+            settings: AppSettings::default(),
         };
         if let Some(meta) = meta {
             ensure!(
@@ -90,6 +105,13 @@ impl Store {
             ws.selected_chat = meta.selected_chat;
             ws.sidebar_hidden = meta.sidebar_hidden.unwrap_or(false);
             ws.light_theme = meta.light_theme.unwrap_or(false);
+            ws.sidebar_width = meta.sidebar_width;
+            ws.show_archived = meta.show_archived.unwrap_or(false);
+            ws.split_chat = meta
+                .split_chat
+                .filter(|sid| ws.chats.iter().any(|c| &c.id == sid));
+            ws.templates = meta.templates;
+            ws.settings = meta.settings;
         } else {
             ensure!(
                 ws == Workspace::default(),
@@ -111,6 +133,11 @@ impl Store {
             selected_chat: ws.selected_chat.clone(),
             sidebar_hidden: Some(ws.sidebar_hidden),
             light_theme: Some(ws.light_theme),
+            sidebar_width: ws.sidebar_width,
+            show_archived: Some(ws.show_archived),
+            split_chat: ws.split_chat.clone(),
+            templates: ws.templates.clone(),
+            settings: ws.settings.clone(),
             groups: ws.groups.iter().map(|v| v.id.clone()).collect(),
             projects: ws.projects.iter().map(|v| v.id.clone()).collect(),
             chats: ws.chats.iter().map(|v| v.id.clone()).collect(),
@@ -202,12 +229,14 @@ fn restore_order<T>(rows: &mut [T], order: &[String], id: impl Fn(&T) -> &str) -
     Ok(())
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum StoreEvent {
     Loaded(Workspace),
     Saved(u64),
     Error(String),
 }
 
+#[allow(clippy::large_enum_variant)]
 enum StoreCommand {
     Save(u64, Workspace),
     Shutdown,

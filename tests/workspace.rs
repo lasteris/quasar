@@ -406,3 +406,104 @@ fn cli_choices_survive_database_reopen_and_legacy_chat_defaults() {
     );
     assert_eq!(restored.chats[0].cli_mode.as_deref(), Some("review"));
 }
+
+#[test]
+fn pin_archive_search_export_and_truncate_work_consistently() {
+    let mut ws = Workspace::default();
+    let project = ws
+        .add_remote_project("App", vec!["/srv/app".into()], None, "devbox")
+        .unwrap();
+    let chat = ws.add_chat(&project).unwrap();
+    let u1 = ws
+        .append_message(&chat, "user", "Почини баг в авторизации", "complete")
+        .unwrap();
+    let a1 = ws
+        .append_message(
+            &chat,
+            "assistant",
+            "Готово, обновил JWT проверку.",
+            "complete",
+        )
+        .unwrap();
+    let _u2 = ws
+        .append_message(&chat, "user", "Добавь тесты", "complete")
+        .unwrap();
+
+    assert!(ws.toggle_pin_chat(&chat).unwrap());
+    assert!(ws.chats[0].pinned);
+    assert!(ws.toggle_archive_chat(&chat).unwrap());
+    assert!(ws.chats[0].archived);
+    assert!(!ws.chats[0].pinned);
+
+    assert!(ws.chat_matches_query(&ws.chats[0], "jwt"));
+    assert!(ws.chat_match_snippet(&chat, "jwt").is_some());
+    assert!(!ws.chat_matches_query(&ws.chats[0], "несуществующий"));
+
+    let md = ws.export_chat_markdown(&chat).unwrap();
+    assert!(md.contains("Почини баг в авторизации"));
+    assert!(md.contains("JWT"));
+
+    let (prev_id, prev_text) = ws.preceding_user_prompt(&chat, &a1).unwrap();
+    assert_eq!(prev_id, u1);
+    assert_eq!(prev_text, "Почини баг в авторизации");
+
+    let removed = ws.truncate_from_message(&chat, &a1).unwrap();
+    assert_eq!(removed, 2);
+    assert_eq!(ws.messages.len(), 1);
+    assert_eq!(ws.clamped_sidebar_width(), 294.0);
+    ws.sidebar_width = Some(999.0);
+    assert_eq!(ws.clamped_sidebar_width(), 520.0);
+}
+
+#[test]
+fn fork_templates_settings_and_project_group_deletion_work() {
+    let mut ws = Workspace::default();
+    let group = ws.add_group("Backend").unwrap();
+    let project = ws
+        .add_remote_project(
+            "API",
+            vec!["/srv/api".into()],
+            Some(group.clone()),
+            "devbox",
+        )
+        .unwrap();
+    ws.projects[0].default_model = Some("gemini-3-pro".into());
+    ws.projects[0].default_mode = Some("policy".into());
+    ws.projects[0].starter_prompt = "Контекст: Rust API".into();
+
+    let chat = ws.add_chat(&project).unwrap();
+    assert_eq!(ws.chats[0].cli_model.as_deref(), Some("gemini-3-pro"));
+    assert_eq!(ws.chats[0].cli_mode.as_deref(), Some("policy"));
+    assert_eq!(ws.chats[0].draft, "Контекст: Rust API");
+
+    let u1 = ws
+        .append_message(&chat, "user", "Шаг 1", "complete")
+        .unwrap();
+    let _a1 = ws
+        .append_message(&chat, "assistant", "Ответ 1", "complete")
+        .unwrap();
+    let forked = ws.fork_chat_from_message(&chat, &u1).unwrap();
+    assert_ne!(forked, chat);
+    assert_eq!(
+        ws.messages.iter().filter(|m| m.chat_id == forked).count(),
+        1
+    );
+
+    let tid = ws
+        .add_template("/deploy", "Деплой", "Подготовь релиз")
+        .unwrap();
+    assert!(ws.all_templates().iter().any(|t| t.slash == "deploy"));
+    assert!(ws.all_templates().iter().any(|t| t.slash == "review"));
+    ws.remove_template(&tid);
+    assert!(!ws.templates.iter().any(|t| t.id == tid));
+
+    ws.remove_group(&group).unwrap();
+    assert!(ws.groups.is_empty());
+    assert!(ws.projects[0].group_id.is_none());
+
+    let removed_chats = ws.remove_project(&project).unwrap();
+    assert_eq!(removed_chats.len(), 2);
+    assert!(ws.projects.is_empty());
+    assert!(ws.chats.is_empty());
+    assert!(ws.messages.is_empty());
+}

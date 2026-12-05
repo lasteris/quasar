@@ -74,12 +74,73 @@ fn project_menu(
                 }),
         );
     }
-    menu
+    let del_owner = owner.clone();
+    let del_id = project.id.clone();
+    menu.separator().item(
+        PopupMenuItem::new("Удалить проект…")
+            .icon(IconName::Trash)
+            .on_click(move |_, window, cx| {
+                let _ = del_owner.update(cx, |this, cx| {
+                    this.confirm_delete_project(&del_id, window, cx)
+                });
+            }),
+    )
 }
-fn chat_menu(menu: PopupMenu, owner: WeakEntity<Shell>, id: String) -> PopupMenu {
+fn chat_menu(
+    menu: PopupMenu,
+    owner: WeakEntity<Shell>,
+    id: String,
+    pinned: bool,
+    archived: bool,
+) -> PopupMenu {
+    let split_owner = owner.clone();
+    let split_id = id.clone();
+    let pin_owner = owner.clone();
+    let pin_id = id.clone();
+    let archive_owner = owner.clone();
+    let archive_id = id.clone();
+    let export_owner = owner.clone();
+    let export_id = id.clone();
     let rename_owner = owner.clone();
     let rename_id = id.clone();
     menu.item(
+        PopupMenuItem::new("Открыть справа (Split View)")
+            .icon(IconName::PanelLeft)
+            .on_click(move |_, _, cx| {
+                let _ = split_owner.update(cx, |this, cx| {
+                    this.set_split_chat(Some(split_id.clone()), cx)
+                });
+            }),
+    )
+    .item(
+        PopupMenuItem::new(if pinned {
+            "Открепить чат"
+        } else {
+            "Закрепить чат"
+        })
+        .on_click(move |_, _, cx| {
+            let _ = pin_owner.update(cx, |this, cx| this.toggle_pin_chat(&pin_id, cx));
+        }),
+    )
+    .item(
+        PopupMenuItem::new(if archived {
+            "Восстановить из архива"
+        } else {
+            "Архивировать чат"
+        })
+        .on_click(move |_, _, cx| {
+            let _ = archive_owner.update(cx, |this, cx| this.toggle_archive_chat(&archive_id, cx));
+        }),
+    )
+    .item(
+        PopupMenuItem::new("Экспорт в Markdown…")
+            .icon(IconName::Copy)
+            .on_click(move |_, _, cx| {
+                let _ = export_owner.update(cx, |this, cx| this.export_chat(&export_id, cx));
+            }),
+    )
+    .separator()
+    .item(
         PopupMenuItem::new("Переименовать…")
             .icon(IconName::Pencil)
             .on_click(move |_, window, cx| {
@@ -214,19 +275,44 @@ impl Shell {
                             })),
                     )
                     .when(rename.is_some(), |s| {
+                        let gid = rename.clone().unwrap_or_default();
+                        let rename_gid = gid.clone();
+                        let delete_gid = gid.clone();
+                        let g_owner = cx.entity().downgrade();
                         s.child(
-                            Button::new(SharedString::from(format!(
-                                "rename-group-{}",
-                                rename.as_deref().unwrap_or_default()
-                            )))
-                            .icon(IconName::Ellipsis)
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.edit(EditKind::Group(rename.clone()), window, cx)
-                                },
-                            )),
+                            Button::new(SharedString::from(format!("rename-group-{gid}")))
+                                .icon(IconName::Ellipsis)
+                                .ghost()
+                                .small()
+                                .dropdown_menu(move |menu, _, _| {
+                                    let r_owner = g_owner.clone();
+                                    let d_owner = g_owner.clone();
+                                    let r_id = rename_gid.clone();
+                                    let d_id = delete_gid.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Переименовать группу…")
+                                            .icon(IconName::Pencil)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = r_owner.update(cx, |this, cx| {
+                                                    this.edit(
+                                                        EditKind::Group(Some(r_id.clone())),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            }),
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new("Удалить группу…")
+                                            .icon(IconName::Trash)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = d_owner.update(cx, |this, cx| {
+                                                    this.confirm_delete_group(&d_id, window, cx)
+                                                });
+                                            }),
+                                    )
+                                }),
                         )
                     }),
             );
@@ -240,19 +326,31 @@ impl Shell {
                 .into_iter()
                 .filter(|p| p.group_id == group_id)
             {
-                let chats: Vec<_> = self
+                let mut chats: Vec<_> = self
                     .workspace
                     .chats
                     .iter()
-                    .filter(|c| c.project_id == project.id)
+                    .filter(|c| {
+                        c.project_id == project.id
+                            && (self.workspace.show_archived
+                                || !query.is_empty()
+                                || !c.archived
+                                || self.workspace.selected_chat.as_deref() == Some(c.id.as_str()))
+                    })
                     .cloned()
                     .collect();
+                chats.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then_with(|| a.archived.cmp(&b.archived))
+                        .then_with(|| b.activity_at().cmp(&a.activity_at()))
+                });
                 let project_match = project.name.to_lowercase().contains(&query);
                 if !query.is_empty()
                     && !project_match
                     && !chats
                         .iter()
-                        .any(|c| c.title.to_lowercase().contains(&query))
+                        .any(|c| self.workspace.chat_matches_query(c, &query))
                 {
                     continue;
                 }
@@ -356,8 +454,10 @@ impl Shell {
                         ),
                 );
                 if !project.collapsed || !query.is_empty() {
-                    for chat in chats.iter().rev().filter(|c| {
-                        query.is_empty() || project_match || c.title.to_lowercase().contains(&query)
+                    for chat in chats.iter().filter(|c| {
+                        query.is_empty()
+                            || project_match
+                            || self.workspace.chat_matches_query(c, &query)
                     }) {
                         let id = chat.id.clone();
                         let menu_id = id.clone();
@@ -365,7 +465,39 @@ impl Shell {
                         let owner = cx.entity().downgrade();
                         let context_owner = owner.clone();
                         let selected = self.workspace.selected_chat.as_ref() == Some(&id);
-                        let busy = self.agents.get(&id).is_some_and(|a| a.busy);
+                        let live = self.agents.get(&id);
+                        let busy = live.is_some_and(|a| a.busy);
+                        let waiting_permission = live.is_some_and(|a| !a.permissions.is_empty());
+                        let unread = live.is_some_and(|a| a.unread);
+                        let queued = live.map(|a| a.queued_prompts.len()).unwrap_or(0);
+                        let pinned = chat.pinned;
+                        let archived = chat.archived;
+                        let snippet =
+                            if !query.is_empty() && !chat.title.to_lowercase().contains(&query) {
+                                self.workspace.chat_match_snippet(&id, &query)
+                            } else {
+                                None
+                            };
+                        let title_prefix = if pinned { "★ " } else { "" };
+                        let mut title_col = div().flex_1().min_w_0().flex().flex_col().child(
+                            div()
+                                .text_size(px(13.))
+                                .text_ellipsis()
+                                .child(format!("{title_prefix}{}", chat.title)),
+                        );
+                        if let Some(snippet) = snippet {
+                            title_col = title_col.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .text_ellipsis()
+                                    .child(snippet),
+                            );
+                        } else if archived {
+                            title_col = title_col.child(
+                                div().text_xs().text_color(rgb(colors.muted)).child("архив"),
+                            );
+                        }
                         list = list.child(
                             div()
                                 .id(SharedString::from(format!("chat-{}", id)))
@@ -382,17 +514,40 @@ impl Shell {
                                 })
                                 .when(!selected, |s| s.text_color(rgb(colors.muted)))
                                 .hover(|s| s.bg(rgb(colors.card)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(13.))
-                                        .text_ellipsis()
-                                        .child(chat.title.clone()),
-                                )
-                                .when(busy, |s| {
+                                .child(title_col)
+                                .when(queued > 0, |s| {
                                     s.child(
-                                        div().size(px(6.)).rounded_full().bg(rgb(colors.accent)),
+                                        div()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(rgb(colors.selected))
+                                            .text_xs()
+                                            .text_color(rgb(colors.muted))
+                                            .child(format!("+{queued}")),
+                                    )
+                                })
+                                .when(waiting_permission, |s| {
+                                    s.child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(colors.warning))
+                                            .child("⚠"),
+                                    )
+                                })
+                                .when(!waiting_permission && busy, |s| {
+                                    s.child(
+                                        div().size(px(7.)).rounded_full().bg(rgb(colors.accent)),
+                                    )
+                                })
+                                .when(!waiting_permission && !busy && unread, |s| {
+                                    s.child(
+                                        div()
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(rgb(colors.accent))
+                                            .bg(rgb(colors.selected)),
                                     )
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -409,12 +564,24 @@ impl Shell {
                                     .tooltip("Действия с чатом")
                                     .dropdown_menu(
                                         move |menu, _, _| {
-                                            chat_menu(menu, owner.clone(), menu_id.clone())
+                                            chat_menu(
+                                                menu,
+                                                owner.clone(),
+                                                menu_id.clone(),
+                                                pinned,
+                                                archived,
+                                            )
                                         },
                                     ),
                                 )
                                 .context_menu(move |menu, _, _| {
-                                    chat_menu(menu, context_owner.clone(), context_id.clone())
+                                    chat_menu(
+                                        menu,
+                                        context_owner.clone(),
+                                        context_id.clone(),
+                                        pinned,
+                                        archived,
+                                    )
                                 }),
                         );
                     }
@@ -431,118 +598,172 @@ impl Shell {
                     .child("Добавьте первую папку — Quasar соберёт её в проект."),
             );
         }
+        let archived_count = self.workspace.chats.iter().filter(|c| c.archived).count();
+        let sidebar_width = self.workspace.clamped_sidebar_width();
         div()
-            .w(px(294.))
+            .flex()
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(colors.panel))
-            .border_r_1()
-            .border_color(rgb(colors.border))
-            .flex()
-            .flex_col()
             .child(
                 div()
-                    .px_5()
-                    .pt_5()
-                    .pb_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(img("quasar.png").size(px(34.)))
-                    .child(
-                        div()
-                            .text_size(px(23.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Quasar"),
-                    ),
-            )
-            .child(
-                div().px_4().pb_3().child(
-                    Button::new("new-chat-global")
-                        .icon(IconName::SquarePen)
-                        .label("Новый чат")
-                        .ghost()
-                        .w_full()
-                        .disabled(!self.loaded)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let project = this
-                                .workspace
-                                .selected_chat
-                                .as_ref()
-                                .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
-                                .map(|c| c.project_id.clone())
-                                .or_else(|| this.workspace.projects.first().map(|p| p.id.clone()));
-                            if let Some(id) = project {
-                                this.new_chat(&id, window, cx);
-                            } else {
-                                this.edit(EditKind::Project(None), window, cx);
-                            }
-                        })),
-                ),
-            )
-            .child(div().px_4().pb_2().child(Input::new(&self.search)))
-            .child(
-                div()
-                    .px_4()
-                    .pt_2()
-                    .pb_1()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("create-project")
-                            .icon(IconName::FolderPlus)
-                            .label("Проект")
-                            .ghost()
-                            .small()
-                            .disabled(!self.loaded)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.edit(EditKind::Project(None), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("create-group")
-                            .icon(IconName::Layers)
-                            .label("Группа")
-                            .ghost()
-                            .small()
-                            .disabled(!self.loaded)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.edit(EditKind::Group(None), window, cx)
-                            })),
-                    ),
-            )
-            .child(list)
-            .child(
-                div()
-                    .px_5()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgb(colors.border))
-                    .text_xs()
-                    .text_color(rgb(colors.muted))
+                    .w(px(sidebar_width))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(rgb(colors.panel))
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .child(
                         div()
+                            .px_5()
+                            .pt_5()
+                            .pb_4()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(if self.storage_failed {
-                                "Ошибка хранилища"
-                            } else if !self.loaded {
-                                "Открываем данные…"
-                            } else if self.dirty || self.revision > self.saved_revision {
-                                "Сохраняем…"
-                            } else {
-                                "Всё сохранено"
-                            })
-                            .child(chat::version_badge("sidebar-version-badge", colors)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(img("quasar.png").size(px(34.)))
+                                    .child(
+                                        div()
+                                            .text_size(px(23.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Quasar"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("open-command-palette")
+                                    .label("Ctrl+K")
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Палитра команд (Ctrl+K)")
+                                    .disabled(!self.loaded)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_palette(window, cx);
+                                    })),
+                            ),
                     )
-                    .when(!self.workspace.groups.is_empty(), |s| {
-                        s.child("Перетащите проект в нужную группу")
-                    }),
+                    .child(
+                        div().px_4().pb_3().child(
+                            Button::new("new-chat-global")
+                                .icon(IconName::SquarePen)
+                                .label("Новый чат")
+                                .ghost()
+                                .w_full()
+                                .disabled(!self.loaded)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_chat_in_active_project(window, cx);
+                                })),
+                        ),
+                    )
+                    .child(div().px_4().pb_2().child(Input::new(&self.search)))
+                    .child(
+                        div()
+                            .px_4()
+                            .pt_2()
+                            .pb_1()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(
+                                Button::new("create-project")
+                                    .icon(IconName::FolderPlus)
+                                    .label("Проект")
+                                    .ghost()
+                                    .small()
+                                    .disabled(!self.loaded)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.edit(EditKind::Project(None), window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("create-group")
+                                    .icon(IconName::Layers)
+                                    .label("Группа")
+                                    .ghost()
+                                    .small()
+                                    .disabled(!self.loaded)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.edit(EditKind::Group(None), window, cx)
+                                    })),
+                            )
+                            .when(archived_count > 0, |s| {
+                                s.child(
+                                    Button::new("toggle-archived")
+                                        .label(if self.workspace.show_archived {
+                                            format!("Скрыть архив ({archived_count})")
+                                        } else {
+                                            format!("Архив ({archived_count})")
+                                        })
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.workspace.show_archived =
+                                                !this.workspace.show_archived;
+                                            this.save();
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .px_5()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(rgb(colors.border))
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(if self.storage_failed {
+                                        "Ошибка хранилища"
+                                    } else if !self.loaded {
+                                        "Открываем данные…"
+                                    } else if self.dirty || self.revision > self.saved_revision {
+                                        "Сохраняем…"
+                                    } else {
+                                        "Всё сохранено"
+                                    })
+                                    .child(chat::version_badge("sidebar-version-badge", colors)),
+                            )
+                            .when(!self.workspace.groups.is_empty(), |s| {
+                                s.child("Перетащите проект в нужную группу")
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-resize-handle")
+                    .w(px(5.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .cursor_col_resize()
+                    .border_r_1()
+                    .border_color(rgb(if self.resizing_sidebar {
+                        colors.accent
+                    } else {
+                        colors.border
+                    }))
+                    .hover(|s| s.border_color(rgb(colors.accent)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing_sidebar = true;
+                            cx.notify();
+                        }),
+                    ),
             )
             .into_any_element()
     }

@@ -17,6 +17,7 @@ pub struct Palette {
     pub selected: u32,
     pub error_bg: u32,
     pub error_text: u32,
+    pub warning: u32,
 }
 
 const GRAPHITE: Palette = Palette {
@@ -31,6 +32,7 @@ const GRAPHITE: Palette = Palette {
     selected: 0x303030,
     error_bg: 0x48292d,
     error_text: 0xffaaaa,
+    warning: 0xe5a93c,
 };
 const PAPER: Palette = Palette {
     bg: 0xf6f3ed,
@@ -44,6 +46,7 @@ const PAPER: Palette = Palette {
     selected: 0xd9e3d9,
     error_bg: 0xfbe9e7,
     error_text: 0x9e2525,
+    warning: 0xb7791f,
 };
 
 struct UiFont(SharedString);

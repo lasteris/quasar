@@ -1,0 +1,404 @@
+use super::*;
+use quasar::format::{GitChangedFile, GitStatus, parse_git_changed_files, parse_git_status_output};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn background_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+fn posix_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn run_ssh_capture(host: &str, remote_cmd: &str) -> Option<String> {
+    background_command("ssh")
+        .args([
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=6",
+            host,
+            remote_cmd,
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+}
+
+pub(super) fn git_cache_key(ssh_host: Option<&str>, folder: &str) -> String {
+    format!("{}|{folder}", ssh_host.unwrap_or("local"))
+}
+
+pub(super) fn open_in_explorer(folder: &str) {
+    let _ = Command::new("explorer").arg(folder).spawn();
+}
+
+pub(super) fn open_in_terminal(folder: &str, custom_cmd: &str) {
+    let custom = custom_cmd.trim();
+    if !custom.is_empty() {
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "start", "", custom])
+                .current_dir(folder)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            if cmd.spawn().is_ok() {
+                return;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if Command::new(custom).current_dir(folder).spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    if Command::new("wt").args(["-d", folder]).spawn().is_err() {
+        let _ = Command::new("powershell")
+            .args([
+                "-NoExit",
+                "-Command",
+                &format!("Set-Location -LiteralPath '{}'", folder.replace('\'', "''")),
+            ])
+            .spawn();
+    }
+}
+
+pub(super) fn open_in_editor(folder: &str, editor_cmd: &str) {
+    let editor = if editor_cmd.trim().is_empty() {
+        "code"
+    } else {
+        editor_cmd.trim()
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", editor, folder])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = Command::new(editor).arg(folder).spawn();
+    }
+}
+
+pub(super) fn notify_windows(enabled: bool, title: &str, body: &str) {
+    if !enabled {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let title = escape_xml(title);
+        let body = escape_xml(body);
+        let script = format!(
+            "$ErrorActionPreference='SilentlyContinue'; \
+            [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+            [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+            $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+            $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{title}</text><text id=\"2\">{body}</text></binding></visual></toast>'); \
+            $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Quasar').Show($toast)"
+        );
+        std::thread::spawn(move || {
+            let mut cmd = background_command("powershell");
+            cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+            let _ = cmd.output();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, body);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+pub(super) struct GitDiffSnapshot {
+    pub files: Vec<GitChangedFile>,
+    pub diff: String,
+}
+
+pub(super) fn fetch_git_diff_blocking(
+    folder: &str,
+    ssh_host: Option<&str>,
+    file_filter: Option<&str>,
+) -> GitDiffSnapshot {
+    let status_out = if let Some(host) = ssh_host {
+        let cmd = format!(
+            "git -C {} status --porcelain=v1 --branch",
+            posix_quote(folder)
+        );
+        run_ssh_capture(host, &cmd).unwrap_or_default()
+    } else {
+        background_command("git")
+            .args(["-C", folder, "status", "--porcelain=v1", "--branch"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .unwrap_or_default()
+    };
+    let files = parse_git_changed_files(&status_out);
+
+    let raw_diff = if let Some(host) = ssh_host {
+        let filter_arg = file_filter
+            .map(|f| format!(" -- {}", posix_quote(f)))
+            .unwrap_or_default();
+        let cmd = format!(
+            "git -C {} diff HEAD{filter_arg} 2>/dev/null || git -C {} diff{filter_arg}",
+            posix_quote(folder),
+            posix_quote(folder)
+        );
+        run_ssh_capture(host, &cmd).unwrap_or_default()
+    } else {
+        let mut args = vec!["-C", folder, "diff", "HEAD"];
+        if let Some(f) = file_filter {
+            args.push("--");
+            args.push(f);
+        }
+        let head_diff = background_command("git")
+            .args(&args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok());
+        head_diff.unwrap_or_else(|| {
+            let mut fallback = vec!["-C", folder, "diff"];
+            if let Some(f) = file_filter {
+                fallback.push("--");
+                fallback.push(f);
+            }
+            background_command("git")
+                .args(&fallback)
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .unwrap_or_default()
+        })
+    };
+
+    const MAX_CHARS: usize = 40_000;
+    let diff = if raw_diff.chars().count() > MAX_CHARS {
+        let clipped: String = raw_diff.chars().take(MAX_CHARS).collect();
+        format!("{clipped}\n\n… (diff сокращён для быстрого отображения)")
+    } else {
+        raw_diff
+    };
+    GitDiffSnapshot { files, diff }
+}
+
+fn collect_project_files(folders: &[String]) -> Vec<String> {
+    let mut results = Vec::new();
+    const MAX_FILES: usize = 600;
+    const MAX_DEPTH: usize = 5;
+    for root_str in folders {
+        let root = Path::new(root_str);
+        if !root.is_dir() {
+            continue;
+        }
+        walk_dir(root, root, 0, MAX_DEPTH, MAX_FILES, &mut results);
+        if results.len() >= MAX_FILES {
+            break;
+        }
+    }
+    results.sort();
+    results.dedup();
+    results
+}
+
+fn collect_remote_files(host: &str, folder: &str) -> Vec<String> {
+    let cmd = format!(
+        "cd {} && (git ls-files 2>/dev/null || find . -maxdepth 4 -type f ! -path '*/.git/*' | sed 's|^\\./||') | head -n 600",
+        posix_quote(folder)
+    );
+    let out = run_ssh_capture(host, &cmd).unwrap_or_default();
+    let mut files: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn walk_dir(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    max_files: usize,
+    out: &mut Vec<String>,
+) {
+    if depth > max_depth || out.len() >= max_files {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= max_files {
+            break;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(
+            name_str.as_ref(),
+            ".git" | "target" | "target-core" | "node_modules" | ".venv" | "dist" | "build"
+        ) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            walk_dir(root, &path, depth + 1, max_depth, max_files, out);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn ensure_git_status(&mut self, folder: &str, ssh_host: Option<&str>) {
+        let key = git_cache_key(ssh_host, folder);
+        if let Some((at, _)) = self.git_status_cache.get(&key)
+            && at.elapsed() < Duration::from_secs(15)
+        {
+            return;
+        }
+        if self.git_status_rx.as_ref().is_some_and(|(k, _)| k == &key) {
+            return;
+        }
+        let folder_owned = folder.to_owned();
+        let host_owned = ssh_host.map(ToOwned::to_owned);
+        let (tx, rx) = mpsc::channel();
+        self.git_status_rx = Some((key, rx));
+        let wakeup = self.wakeup.clone();
+        std::thread::spawn(move || {
+            let status = if let Some(host) = host_owned.as_deref() {
+                let cmd = format!(
+                    "git -C {} status --porcelain=v1 --branch",
+                    posix_quote(&folder_owned)
+                );
+                run_ssh_capture(host, &cmd).and_then(|s| parse_git_status_output(&s))
+            } else {
+                background_command("git")
+                    .args(["-C", &folder_owned, "status", "--porcelain=v1", "--branch"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .and_then(|s| parse_git_status_output(&s))
+            };
+            let _ = tx.send(status);
+            wakeup();
+        });
+    }
+
+    pub(super) fn ensure_file_index(
+        &mut self,
+        cache_key: &str,
+        folders: &[String],
+        ssh_host: Option<&str>,
+    ) {
+        if self.file_index_cache.contains_key(cache_key) {
+            return;
+        }
+        if self
+            .file_index_rx
+            .as_ref()
+            .is_some_and(|(k, _)| k == cache_key)
+        {
+            return;
+        }
+        let key_owned = cache_key.to_owned();
+        let folders_owned = folders.to_vec();
+        let host_owned = ssh_host.map(ToOwned::to_owned);
+        let (tx, rx) = mpsc::channel();
+        self.file_index_rx = Some((key_owned, rx));
+        let wakeup = self.wakeup.clone();
+        std::thread::spawn(move || {
+            let files = if let Some(host) = host_owned.as_deref() {
+                folders_owned
+                    .first()
+                    .map(|f| collect_remote_files(host, f))
+                    .unwrap_or_default()
+            } else {
+                collect_project_files(&folders_owned)
+            };
+            let _ = tx.send(files);
+            wakeup();
+        });
+    }
+
+    pub(super) fn pick_attachments(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.attach_rx.is_some() {
+            return;
+        }
+        let start_dir = self
+            .workspace
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .and_then(|c| c.folders.first())
+            .map(PathBuf::from);
+        let (tx, rx) = mpsc::channel();
+        self.attach_rx = Some((chat_id.to_owned(), rx));
+        let wakeup = self.wakeup.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("Прикрепить файлы к сообщению");
+            if let Some(dir) = start_dir
+                && dir.is_dir()
+            {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_files());
+            wakeup();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn current_git_status(
+        &self,
+        folder: &str,
+        ssh_host: Option<&str>,
+    ) -> Option<&GitStatus> {
+        let key = git_cache_key(ssh_host, folder);
+        self.git_status_cache
+            .get(&key)
+            .and_then(|(_, status)| status.as_ref())
+    }
+}

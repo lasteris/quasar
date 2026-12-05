@@ -20,8 +20,23 @@ impl Editor {
 
 impl Shell {
     pub(super) fn edit(&mut self, kind: EditKind, window: &mut Window, cx: &mut Context<Self>) {
-        let (mut name, mut host, mut folders, mut group) =
-            (String::new(), String::new(), Vec::new(), None);
+        let (
+            mut name,
+            mut host,
+            mut folders,
+            mut group,
+            mut default_model,
+            mut default_mode,
+            mut starter_prompt,
+        ) = (
+            String::new(),
+            String::new(),
+            Vec::new(),
+            None,
+            String::new(),
+            None,
+            String::new(),
+        );
         match &kind {
             EditKind::Group(Some(id)) => {
                 if let Some(g) = self.workspace.groups.iter().find(|g| &g.id == id) {
@@ -34,6 +49,9 @@ impl Shell {
                     host = p.ssh_host.clone().unwrap_or_default();
                     folders = p.folders.clone();
                     group = p.group_id.clone();
+                    default_model = p.default_model.clone().unwrap_or_default();
+                    default_mode = p.default_mode.clone();
+                    starter_prompt = p.starter_prompt.clone();
                 }
             }
             EditKind::Chat(id) => {
@@ -57,6 +75,16 @@ impl Shell {
         let remote_path = cx.new(|cx| InputState::new(window, cx).placeholder("/srv/my-project"));
         let group_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("Название новой группы"));
+        let default_model = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Например, gemini-3-pro-high (необязательно)")
+                .default_value(default_model)
+        });
+        let starter_prompt = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Стартовая инструкция / черновик для новых чатов")
+                .default_value(starter_prompt)
+        });
         name.update(cx, |state, cx| state.focus(window, cx));
         self.editor = Some(Editor {
             kind,
@@ -64,6 +92,9 @@ impl Shell {
             host,
             remote_path,
             group_name,
+            default_model,
+            default_mode,
+            starter_prompt,
             local_folders: if remote { vec![] } else { folders.clone() },
             remote_folders: if remote { folders } else { vec![] },
             remote,
@@ -183,6 +214,12 @@ impl Shell {
         let folders = editor.folders().to_vec();
         let host = editor.host.read(cx).value().trim().to_owned();
         let group = editor.group.clone();
+        let default_model = {
+            let v = editor.default_model.read(cx).value().trim().to_owned();
+            if v.is_empty() { None } else { Some(v) }
+        };
+        let default_mode = editor.default_mode.clone();
+        let starter_prompt = editor.starter_prompt.read(cx).value().trim().to_owned();
         let remote = editor.remote;
         let kind = editor.kind.clone();
         let mut next = self.workspace.clone();
@@ -222,7 +259,15 @@ impl Shell {
                         old.group_id = new.group_id;
                         old.folders = new.folders;
                         old.ssh_host = new.ssh_host;
+                        old.default_model = default_model;
+                        old.default_mode = default_mode;
+                        old.starter_prompt = starter_prompt;
                     } else {
+                        if let Some(p) = next.projects.iter_mut().find(|p| p.id == added) {
+                            p.default_model = default_model;
+                            p.default_mode = default_mode;
+                            p.starter_prompt = starter_prompt;
+                        }
                         next.add_chat(&added)?;
                     }
                 }
@@ -612,6 +657,59 @@ impl Shell {
                         ),
                 );
             }
+            let current_mode = editor.default_mode.clone();
+            body = body
+                .child(field_label(
+                    "Настройки по умолчанию для новых чатов",
+                    colors,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            Button::new("proj-mode-auto")
+                                .label("Режим: по умолчанию")
+                                .ghost()
+                                .small()
+                                .selected(current_mode.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(e) = &mut this.editor {
+                                        e.default_mode = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("proj-mode-review")
+                                .label("Подтверждать действия")
+                                .ghost()
+                                .small()
+                                .selected(current_mode.as_deref() == Some("review"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(e) = &mut this.editor {
+                                        e.default_mode = Some("review".into());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("proj-mode-policy")
+                                .label("По правилам agy")
+                                .ghost()
+                                .small()
+                                .selected(current_mode.as_deref() == Some("policy"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(e) = &mut this.editor {
+                                        e.default_mode = Some("policy".into());
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(Input::new(&editor.default_model))
+                .child(Input::new(&editor.starter_prompt));
         }
         if let Some(error) = &editor.error {
             body = body.child(

@@ -1,5 +1,8 @@
 use quasar::cli::{AgentEvent, AgentHandle, ConfigControl, PermissionRequest};
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::mpsc,
+};
 
 #[derive(Default)]
 pub(super) struct LiveChat {
@@ -13,6 +16,8 @@ pub(super) struct LiveChat {
     pub executable_path: Option<String>,
     pub tools: HashMap<String, String>,
     pub pending_session_save: Option<(u64, String)>,
+    pub unread: bool,
+    pub queued_prompts: VecDeque<String>,
 }
 
 pub(super) struct PendingTurn {

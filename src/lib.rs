@@ -1,5 +1,6 @@
 //! Quasar's workspace model, embedded storage, and Antigravity CLI adapter.
 pub mod cli;
+pub mod format;
 pub mod model;
 #[cfg(feature = "storage")]
 pub mod store;

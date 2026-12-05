@@ -22,6 +22,94 @@ pub struct Project {
     pub folders: Vec<String>,
     pub collapsed: bool,
     pub ssh_host: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_mode: Option<String>,
+    #[serde(default)]
+    pub starter_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PromptTemplate {
+    pub id: String,
+    pub slash: String,
+    pub title: String,
+    pub body: String,
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+fn default_editor_cmd() -> String {
+    "code".into()
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppSettings {
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    #[serde(default = "default_editor_cmd")]
+    pub editor_command: String,
+    #[serde(default)]
+    pub terminal_command: String,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            font_scale: 1.0,
+            editor_command: "code".into(),
+            terminal_command: String::new(),
+            notifications_enabled: true,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn clamped_font_scale(&self) -> f32 {
+        self.font_scale.clamp(0.85, 1.35)
+    }
+}
+
+pub fn builtin_templates() -> Vec<PromptTemplate> {
+    vec![
+        PromptTemplate {
+            id: "builtin-review".into(),
+            slash: "review".into(),
+            title: "Код-ревью изменений".into(),
+            body: "Проверь текущие изменения (git diff) на баги, регрессии, крайние случаи и качество кода.".into(),
+        },
+        PromptTemplate {
+            id: "builtin-tests".into(),
+            slash: "tests".into(),
+            title: "Написать и прогнать тесты".into(),
+            body: "Напиши unit/integration тесты для последних изменений и прогони тестовый набор.".into(),
+        },
+        PromptTemplate {
+            id: "builtin-fix".into(),
+            slash: "fix".into(),
+            title: "Найти и исправить ошибку".into(),
+            body: "Найди первопричину ошибки, исправь её минимальным чистым патчем и проверь сборку.".into(),
+        },
+        PromptTemplate {
+            id: "builtin-explain".into(),
+            slash: "explain".into(),
+            title: "Объяснить архитектуру".into(),
+            body: "Кратко и по делу объясни, как устроен этот модуль и ключевые потоки данных.".into(),
+        },
+        PromptTemplate {
+            id: "builtin-commit".into(),
+            slash: "commit".into(),
+            title: "Подготовить commit message".into(),
+            body: "Посмотри git diff и предложи лаконичное, понятное сообщение коммита.".into(),
+        },
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -38,8 +126,24 @@ pub struct Chat {
     pub cli_mode: Option<String>,
     pub draft: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub last_activity_at: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub folders: Vec<String>,
     pub ssh_host: Option<String>,
+}
+
+impl Chat {
+    pub fn activity_at(&self) -> i64 {
+        if self.last_activity_at > 0 {
+            self.last_activity_at
+        } else {
+            self.created_at
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -63,6 +167,16 @@ pub struct Workspace {
     pub sidebar_hidden: bool,
     #[serde(default)]
     pub light_theme: bool,
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
+    #[serde(default)]
+    pub show_archived: bool,
+    #[serde(default)]
+    pub split_chat: Option<String>,
+    #[serde(default)]
+    pub templates: Vec<PromptTemplate>,
+    #[serde(default)]
+    pub settings: AppSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +208,9 @@ impl Workspace {
             .clone();
         self.chats.retain(|chat| chat.id != id);
         self.messages.retain(|message| message.chat_id != id);
+        if self.split_chat.as_deref() == Some(id) {
+            self.split_chat = None;
+        }
         if self.selected_chat.as_deref() == Some(id) {
             self.selected_chat = self
                 .chats
@@ -189,6 +306,9 @@ impl Workspace {
             folders: unique,
             collapsed: false,
             ssh_host: None,
+            default_model: None,
+            default_mode: None,
+            starter_prompt: String::new(),
         });
         Ok(id)
     }
@@ -219,6 +339,9 @@ impl Workspace {
             folders: unique,
             collapsed: false,
             ssh_host: Some(host.into()),
+            default_model: None,
+            default_mode: None,
+            starter_prompt: String::new(),
         });
         Ok(id)
     }
@@ -229,16 +352,20 @@ impl Workspace {
             .find(|p| p.id == project_id)
             .ok_or_else(|| anyhow::anyhow!("Проект не найден"))?;
         let id = Uuid::new_v4().to_string();
+        let ts = now();
         self.chats.push(Chat {
             id: id.clone(),
             project_id: project_id.into(),
             title: "Новый чат".into(),
             title_is_custom: None,
             session_id: None,
-            cli_model: None,
-            cli_mode: None,
-            draft: String::new(),
-            created_at: now(),
+            cli_model: project.default_model.clone(),
+            cli_mode: project.default_mode.clone(),
+            draft: project.starter_prompt.clone(),
+            created_at: ts,
+            last_activity_at: ts,
+            pinned: false,
+            archived: false,
             folders: project.folders.clone(),
             ssh_host: project.ssh_host.clone(),
         });
@@ -268,15 +395,286 @@ impl Workspace {
             "Неизвестный тип сообщения"
         );
         let id = Uuid::new_v4().to_string();
+        let ts = now();
         self.messages.push(Message {
             id: id.clone(),
             chat_id: chat_id.into(),
             role: role.into(),
             text: text.into(),
             status: status.into(),
-            created_at: now(),
+            created_at: ts,
+        });
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            chat.last_activity_at = ts;
+        }
+        Ok(id)
+    }
+
+    pub fn clamped_sidebar_width(&self) -> f32 {
+        self.sidebar_width.unwrap_or(294.0).clamp(220.0, 520.0)
+    }
+
+    pub fn toggle_pin_chat(&mut self, id: &str) -> Result<bool> {
+        let chat = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
+        chat.pinned = !chat.pinned;
+        Ok(chat.pinned)
+    }
+
+    pub fn toggle_archive_chat(&mut self, id: &str) -> Result<bool> {
+        let chat = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
+        chat.archived = !chat.archived;
+        if chat.archived {
+            chat.pinned = false;
+        }
+        Ok(chat.archived)
+    }
+
+    pub fn chat_matches_query(&self, chat: &Chat, query_lower: &str) -> bool {
+        if query_lower.is_empty() {
+            return true;
+        }
+        if chat.title.to_lowercase().contains(query_lower) {
+            return true;
+        }
+        self.messages
+            .iter()
+            .any(|m| m.chat_id == chat.id && m.text.to_lowercase().contains(query_lower))
+    }
+
+    pub fn chat_match_snippet(&self, chat_id: &str, query_lower: &str) -> Option<String> {
+        if query_lower.is_empty() {
+            return None;
+        }
+        let msg = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.chat_id == chat_id && m.text.to_lowercase().contains(query_lower))?;
+        let line = msg
+            .text
+            .lines()
+            .find(|l| l.to_lowercase().contains(query_lower))
+            .unwrap_or(&msg.text)
+            .trim();
+        let clipped: String = line.chars().take(68).collect();
+        if line.chars().count() > 68 {
+            Some(format!("{clipped}…"))
+        } else {
+            Some(clipped)
+        }
+    }
+
+    pub fn export_chat_markdown(&self, id: &str) -> Result<String> {
+        let chat = self
+            .chats
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
+        let project = self
+            .projects
+            .iter()
+            .find(|p| p.id == chat.project_id)
+            .map(|p| p.name.as_str())
+            .unwrap_or("Проект");
+        let env = chat
+            .ssh_host
+            .as_ref()
+            .map(|h| format!("SSH ({h})"))
+            .unwrap_or_else(|| "Локально".into());
+        let mut out = String::new();
+        out.push_str(&format!("# {}\n\n", chat.title));
+        out.push_str(&format!("- **Проект:** {project}\n"));
+        out.push_str(&format!("- **Окружение:** {env}\n"));
+        if !chat.folders.is_empty() {
+            out.push_str(&format!("- **Папки:** {}\n", chat.folders.join(", ")));
+        }
+        out.push_str("\n---\n\n");
+        for message in self.messages.iter().filter(|m| m.chat_id == id) {
+            let role = match message.role.as_str() {
+                "user" => "Вы",
+                "tool" => "Действие агента",
+                "system" => "Система",
+                _ => "Antigravity",
+            };
+            let ts = crate::format::format_timestamp(message.created_at);
+            out.push_str(&format!("## {role} ({ts})\n\n{}\n\n", message.text.trim()));
+        }
+        Ok(out)
+    }
+
+    pub fn truncate_from_message(&mut self, chat_id: &str, message_id: &str) -> Result<usize> {
+        let Some(pos) = self
+            .messages
+            .iter()
+            .position(|m| m.chat_id == chat_id && m.id == message_id)
+        else {
+            bail!("Сообщение не найдено");
+        };
+        let mut removed = 0usize;
+        let mut idx = 0usize;
+        self.messages.retain(|m| {
+            let keep = if idx >= pos && m.chat_id == chat_id {
+                removed += 1;
+                false
+            } else {
+                true
+            };
+            idx += 1;
+            keep
+        });
+        Ok(removed)
+    }
+
+    pub fn preceding_user_prompt(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Option<(String, String)> {
+        let chat_msgs: Vec<&Message> = self
+            .messages
+            .iter()
+            .filter(|m| m.chat_id == chat_id)
+            .collect();
+        let pos = chat_msgs.iter().position(|m| m.id == message_id)?;
+        for msg in chat_msgs[..=pos].iter().rev() {
+            if msg.role == "user" {
+                return Some((msg.id.clone(), msg.text.clone()));
+            }
+        }
+        None
+    }
+
+    pub fn fork_chat_from_message(&mut self, chat_id: &str, message_id: &str) -> Result<String> {
+        let source = self
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
+        let source_msgs: Vec<Message> = self
+            .messages
+            .iter()
+            .filter(|m| m.chat_id == chat_id)
+            .cloned()
+            .collect();
+        let Some(pos) = source_msgs.iter().position(|m| m.id == message_id) else {
+            bail!("Сообщение не найдено");
+        };
+        let new_id = Uuid::new_v4().to_string();
+        let ts = now();
+        let base_title: String = source.title.chars().take(145).collect();
+        self.chats.push(Chat {
+            id: new_id.clone(),
+            project_id: source.project_id,
+            title: format!("{base_title} (ветка)"),
+            title_is_custom: Some(true),
+            session_id: None,
+            cli_model: source.cli_model,
+            cli_mode: source.cli_mode,
+            draft: String::new(),
+            created_at: ts,
+            last_activity_at: ts,
+            pinned: false,
+            archived: false,
+            folders: source.folders,
+            ssh_host: source.ssh_host,
+        });
+        for msg in &source_msgs[..=pos] {
+            self.messages.push(Message {
+                id: Uuid::new_v4().to_string(),
+                chat_id: new_id.clone(),
+                role: msg.role.clone(),
+                text: msg.text.clone(),
+                status: msg.status.clone(),
+                created_at: msg.created_at,
+            });
+        }
+        self.selected_chat = Some(new_id.clone());
+        Ok(new_id)
+    }
+
+    pub fn remove_project(&mut self, id: &str) -> Result<Vec<String>> {
+        ensure!(self.projects.iter().any(|p| p.id == id), "Проект не найден");
+        let removed_chats: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|c| c.project_id == id)
+            .map(|c| c.id.clone())
+            .collect();
+        self.projects.retain(|p| p.id != id);
+        self.chats.retain(|c| c.project_id != id);
+        self.messages
+            .retain(|m| !removed_chats.iter().any(|cid| cid == &m.chat_id));
+        if self
+            .split_chat
+            .as_ref()
+            .is_some_and(|sid| removed_chats.iter().any(|cid| cid == sid))
+        {
+            self.split_chat = None;
+        }
+        if self
+            .selected_chat
+            .as_ref()
+            .is_some_and(|sid| removed_chats.iter().any(|cid| cid == sid))
+        {
+            self.selected_chat = self.chats.last().map(|c| c.id.clone());
+        }
+        Ok(removed_chats)
+    }
+
+    pub fn remove_group(&mut self, id: &str) -> Result<()> {
+        ensure!(self.groups.iter().any(|g| g.id == id), "Группа не найдена");
+        self.groups.retain(|g| g.id != id);
+        for project in &mut self.projects {
+            if project.group_id.as_deref() == Some(id) {
+                project.group_id = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_template(&mut self, slash: &str, title: &str, body: &str) -> Result<String> {
+        let slash = slash.trim().trim_start_matches('/').to_lowercase();
+        ensure!(
+            !slash.is_empty()
+                && slash
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "Команда должна содержать латиницу, цифры, - или _"
+        );
+        let title = valid_name(title)?;
+        let body = body.trim();
+        ensure!(!body.is_empty(), "Введите текст шаблона");
+        let id = Uuid::new_v4().to_string();
+        self.templates.push(PromptTemplate {
+            id: id.clone(),
+            slash,
+            title,
+            body: body.into(),
         });
         Ok(id)
+    }
+
+    pub fn remove_template(&mut self, id: &str) {
+        self.templates.retain(|t| t.id != id);
+    }
+
+    pub fn all_templates(&self) -> Vec<PromptTemplate> {
+        let mut list = self.templates.clone();
+        for builtin in builtin_templates() {
+            if !list.iter().any(|t| t.slash == builtin.slash) {
+                list.push(builtin);
+            }
+        }
+        list
     }
     pub fn recover_interrupted(&mut self) {
         for message in &mut self.messages {
@@ -344,6 +742,12 @@ impl Workspace {
             ensure!(
                 self.chats.iter().any(|c| &c.id == selected),
                 "Выбранный чат отсутствует"
+            );
+        }
+        if let Some(split) = &self.split_chat {
+            ensure!(
+                self.chats.iter().any(|c| &c.id == split),
+                "Дополнительный чат отсутствует"
             );
         }
         Ok(())

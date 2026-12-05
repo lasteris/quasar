@@ -1,0 +1,525 @@
+use super::*;
+use gpui_kit::assets::IconName;
+
+#[derive(Clone)]
+enum PaletteAction {
+    SelectChat(String),
+    NewChat,
+    NewProject,
+    NewGroup,
+    ToggleTheme,
+    ToggleSidebar,
+    FindInChat,
+    ExportChat(String),
+    RefreshQuota,
+    OpenSettings,
+    OpenGitDiff,
+}
+
+#[derive(Clone)]
+struct PaletteEntry {
+    title: String,
+    subtitle: String,
+    badge: Option<String>,
+    action: PaletteAction,
+}
+
+impl Shell {
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = true;
+        self.palette_selected = 0;
+        self.palette_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.selected_chat.is_none() {
+            return;
+        }
+        self.find_open = true;
+        self.find_cursor = 0;
+        self.find_input
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        let q = query.trim().to_lowercase();
+        let mut entries = Vec::new();
+
+        // Quick commands
+        let mut commands = vec![
+            PaletteEntry {
+                title: "Новый чат".into(),
+                subtitle: "Создать чат в текущем проекте".into(),
+                badge: Some("Ctrl+N".into()),
+                action: PaletteAction::NewChat,
+            },
+            PaletteEntry {
+                title: "Создать проект".into(),
+                subtitle: "Добавить локальную папку или SSH-сервер".into(),
+                badge: None,
+                action: PaletteAction::NewProject,
+            },
+            PaletteEntry {
+                title: "Создать группу".into(),
+                subtitle: "Сгруппировать проекты в боковой панели".into(),
+                badge: None,
+                action: PaletteAction::NewGroup,
+            },
+            PaletteEntry {
+                title: if self.workspace.light_theme {
+                    "Включить тёмную тему (Graphite)".into()
+                } else {
+                    "Включить светлую тему (Бумага)".into()
+                },
+                subtitle: "Переключить оформление интерфейса".into(),
+                badge: None,
+                action: PaletteAction::ToggleTheme,
+            },
+            PaletteEntry {
+                title: if self.workspace.sidebar_hidden {
+                    "Показать боковую панель".into()
+                } else {
+                    "Скрыть боковую панель".into()
+                },
+                subtitle: "Переключить видимость списка проектов".into(),
+                badge: Some("Ctrl+B".into()),
+                action: PaletteAction::ToggleSidebar,
+            },
+            PaletteEntry {
+                title: "Обновить лимиты аккаунта".into(),
+                subtitle: "Запросить актуальный остаток через agy usage".into(),
+                badge: None,
+                action: PaletteAction::RefreshQuota,
+            },
+            PaletteEntry {
+                title: "Настройки Quasar".into(),
+                subtitle: "Шрифт, IDE, терминал, уведомления, шаблоны, копия БД".into(),
+                badge: None,
+                action: PaletteAction::OpenSettings,
+            },
+        ];
+        if let Some(chat_id) = &self.workspace.selected_chat {
+            commands.push(PaletteEntry {
+                title: "Открыть Git Diff".into(),
+                subtitle: "Посмотреть изменённые файлы и diff текущего проекта".into(),
+                badge: None,
+                action: PaletteAction::OpenGitDiff,
+            });
+            commands.push(PaletteEntry {
+                title: "Найти в текущем чате".into(),
+                subtitle: "Поиск по сообщениям открытого чата".into(),
+                badge: Some("Ctrl+F".into()),
+                action: PaletteAction::FindInChat,
+            });
+            commands.push(PaletteEntry {
+                title: "Экспорт текущего чата в Markdown".into(),
+                subtitle: "Сохранить историю чата в файл .md".into(),
+                badge: None,
+                action: PaletteAction::ExportChat(chat_id.clone()),
+            });
+        }
+        for cmd in commands {
+            if q.is_empty()
+                || cmd.title.to_lowercase().contains(&q)
+                || cmd.subtitle.to_lowercase().contains(&q)
+            {
+                entries.push(cmd);
+            }
+        }
+
+        // Chats sorted by recent activity
+        let mut chats = self.workspace.chats.clone();
+        chats.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.activity_at().cmp(&a.activity_at()))
+        });
+        for chat in chats {
+            let project_name = self
+                .workspace
+                .projects
+                .iter()
+                .find(|p| p.id == chat.project_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            if !q.is_empty()
+                && !chat.title.to_lowercase().contains(&q)
+                && !project_name.to_lowercase().contains(&q)
+                && !self.workspace.chat_matches_query(&chat, &q)
+            {
+                continue;
+            }
+            let badge = self.agents.get(&chat.id).and_then(|live| {
+                if !live.permissions.is_empty() {
+                    Some("⚠ разрешение".into())
+                } else if live.busy {
+                    Some("работает".into())
+                } else if live.unread {
+                    Some("новый ответ".into())
+                } else {
+                    None
+                }
+            });
+            entries.push(PaletteEntry {
+                title: chat.title,
+                subtitle: project_name,
+                badge,
+                action: PaletteAction::SelectChat(chat.id),
+            });
+        }
+        entries.truncate(18);
+        entries
+    }
+
+    fn execute_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        match action {
+            PaletteAction::SelectChat(id) => self.select_chat(&id, window, cx),
+            PaletteAction::NewChat => self.new_chat_in_active_project(window, cx),
+            PaletteAction::NewProject => self.edit(EditKind::Project(None), window, cx),
+            PaletteAction::NewGroup => self.edit(EditKind::Group(None), window, cx),
+            PaletteAction::ToggleTheme => {
+                self.workspace.light_theme = !self.workspace.light_theme;
+                appearance::apply(self.workspace.light_theme, cx);
+                self.save();
+                cx.notify();
+            }
+            PaletteAction::ToggleSidebar => {
+                self.workspace.sidebar_hidden = !self.workspace.sidebar_hidden;
+                self.save();
+                cx.notify();
+            }
+            PaletteAction::FindInChat => self.open_find(window, cx),
+            PaletteAction::ExportChat(id) => self.export_chat(&id, cx),
+            PaletteAction::RefreshQuota => self.refresh_quota(cx),
+            PaletteAction::OpenSettings => self.open_settings(window, cx),
+            PaletteAction::OpenGitDiff => {
+                if let Some(chat) = self
+                    .workspace
+                    .selected_chat
+                    .as_ref()
+                    .and_then(|id| self.workspace.chats.iter().find(|c| &c.id == id))
+                    .cloned()
+                    && let Some(folder) = chat.folders.first().cloned()
+                {
+                    self.open_git_diff(folder, chat.ssh_host, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn switch_recent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.workspace.selected_chat.as_deref();
+        let target = self
+            .recent_chats
+            .iter()
+            .find(|id| {
+                Some(id.as_str()) != current && self.workspace.chats.iter().any(|c| &c.id == *id)
+            })
+            .cloned()
+            .or_else(|| {
+                let mut chats = self.workspace.chats.clone();
+                chats.sort_by_key(|a| std::cmp::Reverse(a.activity_at()));
+                chats
+                    .into_iter()
+                    .find(|c| Some(c.id.as_str()) != current && !c.archived)
+                    .map(|c| c.id)
+            });
+        if let Some(id) = target {
+            self.select_chat(&id, window, cx);
+        }
+    }
+
+    pub(super) fn handle_global_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        if ctrl {
+            match key {
+                "k" => {
+                    if self.palette_open {
+                        self.close_palette(window, cx);
+                    } else if self.loaded {
+                        self.open_palette(window, cx);
+                    }
+                    return;
+                }
+                "tab" => {
+                    if self.loaded && !self.palette_open && self.editor.is_none() {
+                        self.switch_recent_chat(window, cx);
+                    }
+                    return;
+                }
+                "=" | "+" => {
+                    if self.loaded {
+                        self.adjust_font_scale(0.05, cx);
+                    }
+                    return;
+                }
+                "-" => {
+                    if self.loaded {
+                        self.adjust_font_scale(-0.05, cx);
+                    }
+                    return;
+                }
+                "n" => {
+                    if self.loaded && self.editor.is_none() {
+                        self.new_chat_in_active_project(window, cx);
+                    }
+                    return;
+                }
+                "b" => {
+                    if self.loaded {
+                        self.workspace.sidebar_hidden = !self.workspace.sidebar_hidden;
+                        self.save();
+                        cx.notify();
+                    }
+                    return;
+                }
+                "f" => {
+                    if self.loaded && self.workspace.selected_chat.is_some() {
+                        self.open_find(window, cx);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.palette_open {
+            let query = self.palette_input.read(cx).value().to_string();
+            let entries = self.palette_entries(&query);
+            match key {
+                "escape" => {
+                    self.close_palette(window, cx);
+                    return;
+                }
+                "down" => {
+                    if !entries.is_empty() {
+                        self.palette_selected = (self.palette_selected + 1) % entries.len();
+                        cx.notify();
+                    }
+                    return;
+                }
+                "up" => {
+                    if !entries.is_empty() {
+                        self.palette_selected = if self.palette_selected == 0 {
+                            entries.len() - 1
+                        } else {
+                            self.palette_selected - 1
+                        };
+                        cx.notify();
+                    }
+                    return;
+                }
+                "enter" => {
+                    if let Some(entry) = entries.get(self.palette_selected).cloned() {
+                        self.execute_palette_action(entry.action, window, cx);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // Keyboard navigation for composer @file mentions and /slash templates
+        if !self.palette_open
+            && !self.settings_panel.open
+            && !self.git_panel.open
+            && self.editor.is_none()
+            && matches!(key, "down" | "up" | "tab")
+            && self.try_composer_popup_key(key, window, cx)
+        {
+            return;
+        }
+        if key == "escape" {
+            if self.settings_panel.open {
+                self.settings_panel.open = false;
+                cx.notify();
+            } else if self.git_panel.open {
+                self.git_panel.open = false;
+                cx.notify();
+            } else if self.quota.open {
+                self.quota.open = false;
+                cx.notify();
+            } else if self.find_open {
+                self.close_find(window, cx);
+            } else if self.editor.is_some() {
+                self.editor = None;
+                cx.notify();
+            } else if let Some(id) = self.workspace.selected_chat.clone()
+                && self.agents.get(&id).is_some_and(|a| a.busy)
+            {
+                self.stop(&id, cx);
+            }
+        }
+    }
+
+    pub(super) fn render_palette(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = palette(cx);
+        let query = self.palette_input.read(cx).value().to_string();
+        let entries = self.palette_entries(&query);
+        let selected = if entries.is_empty() {
+            0
+        } else {
+            self.palette_selected.min(entries.len() - 1)
+        };
+        let mut list = div()
+            .id("palette-list")
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_4()
+                    .text_sm()
+                    .text_color(rgb(colors.muted))
+                    .child("Ничего не найдено"),
+            );
+        } else {
+            for (idx, entry) in entries.into_iter().enumerate() {
+                let is_sel = idx == selected;
+                let action = entry.action.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("palette-item-{idx}")))
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .when(is_sel, |s| s.bg(rgb(colors.selected)))
+                        .hover(|s| s.bg(rgb(colors.selected)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.execute_palette_action(action.clone(), window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_ellipsis()
+                                        .child(entry.title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(colors.muted))
+                                        .text_ellipsis()
+                                        .child(entry.subtitle),
+                                ),
+                        )
+                        .when_some(entry.badge, |s, badge| {
+                            s.child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .bg(rgb(colors.card))
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child(badge),
+                            )
+                        }),
+                );
+            }
+        }
+        div()
+            .id("palette-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(80.))
+            .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+            .child(
+                div()
+                    .id("palette-dialog")
+                    .w(px(560.))
+                    .max_w(px(620.))
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(colors.panel))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Search)
+                                    .size(px(16.))
+                                    .text_color(rgb(colors.muted)),
+                            )
+                            .child(div().flex_1().child(Input::new(&self.palette_input)))
+                            .child(
+                                Button::new("close-palette")
+                                    .label("Esc")
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_palette(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .child("↑↓ — выбор · Enter — открыть · Esc — закрыть"),
+                    ),
+            )
+            .into_any_element()
+    }
+}
