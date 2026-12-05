@@ -275,3 +275,65 @@ fn delayed_submission_keeps_text_typed_after_enter() {
     assert_eq!(ws.messages[0].text, "first");
     assert_eq!(ws.chats[0].draft, "next draft");
 }
+
+#[test]
+fn deleting_chats_preserves_other_history_and_selects_a_valid_chat() {
+    let mut ws = Workspace::default();
+    let project = ws
+        .add_remote_project("P", vec!["/srv/p".into()], None, "devbox")
+        .unwrap();
+    let a = ws.add_chat(&project).unwrap();
+    let b = ws.add_chat(&project).unwrap();
+    let c = ws.add_chat(&project).unwrap();
+    ws.chats[1].draft = "keep draft".into();
+    ws.append_message(&a, "assistant", "remove me", "streaming")
+        .unwrap();
+    ws.append_message(&b, "assistant", "keep me", "complete")
+        .unwrap();
+    ws.selected_chat = Some(b.clone());
+    ws.remove_chat(&a).unwrap();
+    assert!(!ws.chats.iter().any(|chat| chat.id == a));
+    assert!(ws.messages.iter().all(|message| message.chat_id != a));
+    assert_eq!(ws.selected_chat.as_ref(), Some(&b));
+    assert_eq!(
+        ws.chats.iter().find(|chat| chat.id == b).unwrap().draft,
+        "keep draft"
+    );
+    assert_eq!(ws.messages[0].text, "keep me");
+    let before = ws.clone();
+    assert!(ws.remove_chat("missing").is_err());
+    assert_eq!(ws, before);
+    ws.remove_chat(&b).unwrap();
+    assert_eq!(ws.selected_chat.as_ref(), Some(&c));
+    ws.remove_chat(&c).unwrap();
+    assert!(ws.selected_chat.is_none());
+    assert!(ws.messages.is_empty());
+    assert_eq!(ws.projects.len(), 1);
+    ws.validate().unwrap();
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn deleted_chat_and_messages_do_not_return_after_database_reopen() {
+    use quasar::store::Store;
+    let data = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::default();
+    let project = ws
+        .add_remote_project("P", vec!["/srv/p".into()], None, "devbox")
+        .unwrap();
+    let id = ws.add_chat(&project).unwrap();
+    ws.append_message(&id, "user", "task", "complete").unwrap();
+    ws.append_message(&id, "assistant", "answer", "complete")
+        .unwrap();
+    {
+        let mut store = Store::open(data.path()).unwrap();
+        store.save(&ws).unwrap();
+        ws.remove_chat(&id).unwrap();
+        store.save(&ws).unwrap();
+    }
+    let loaded = Store::open(data.path()).unwrap().load().unwrap();
+    assert!(loaded.chats.is_empty());
+    assert!(loaded.messages.is_empty());
+    assert!(loaded.selected_chat.is_none());
+    assert_eq!(loaded.projects, ws.projects);
+}

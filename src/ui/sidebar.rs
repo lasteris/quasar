@@ -75,6 +75,28 @@ fn project_menu(
     }
     menu
 }
+fn chat_menu(menu: PopupMenu, owner: WeakEntity<Shell>, id: String) -> PopupMenu {
+    let rename_owner = owner.clone();
+    let rename_id = id.clone();
+    menu.item(
+        PopupMenuItem::new("Переименовать…")
+            .icon(IconName::Pencil)
+            .on_click(move |_, window, cx| {
+                let _ = rename_owner.update(cx, |this, cx| {
+                    this.edit(EditKind::Chat(rename_id.clone()), window, cx)
+                });
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Удалить чат…")
+            .icon(IconName::Trash)
+            .on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| this.confirm_delete_chat(&id, window, cx));
+            }),
+    )
+}
+
 impl Shell {
     fn move_to_group(&mut self, id: &str, group: Option<String>, cx: &mut Context<Self>) {
         match self.workspace.move_project(id, group.clone()) {
@@ -332,8 +354,10 @@ impl Shell {
                         query.is_empty() || project_match || c.title.to_lowercase().contains(&query)
                     }) {
                         let id = chat.id.clone();
-                        let rename = id.clone();
+                        let menu_id = id.clone();
+                        let context_id = id.clone();
                         let owner = cx.entity().downgrade();
+                        let context_owner = owner.clone();
                         let selected = self.workspace.selected_chat.as_ref() == Some(&id);
                         let busy = self.agents.get(&id).is_some_and(|a| a.busy);
                         list = list.child(
@@ -364,20 +388,23 @@ impl Shell {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.select_chat(&id, window, cx)
                                 }))
-                                .context_menu(move |menu, _, _| {
-                                    let owner = owner.clone();
-                                    let rename = rename.clone();
-                                    menu.item(PopupMenuItem::new("Переименовать…").on_click(
-                                        move |_, window, cx| {
-                                            let _ = owner.update(cx, |this, cx| {
-                                                this.edit(
-                                                    EditKind::Chat(rename.clone()),
-                                                    window,
-                                                    cx,
-                                                )
-                                            });
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "chat-menu-{}",
+                                        menu_id
+                                    )))
+                                    .icon(IconName::Ellipsis)
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Действия с чатом")
+                                    .dropdown_menu(
+                                        move |menu, _, _| {
+                                            chat_menu(menu, owner.clone(), menu_id.clone())
                                         },
-                                    ))
+                                    ),
+                                )
+                                .context_menu(move |menu, _, _| {
+                                    chat_menu(menu, context_owner.clone(), context_id.clone())
                                 }),
                         );
                     }

@@ -1,4 +1,5 @@
 mod chat;
+mod chat_actions;
 mod editor;
 mod sidebar;
 
@@ -83,6 +84,7 @@ pub struct Shell {
     search: Entity<InputState>,
     editor: Option<Editor>,
     agents: HashMap<String, LiveChat>,
+    retiring_agents: Vec<AgentHandle>,
     pending: Vec<PendingTurn>,
     scroller: Entity<MessageScrollerState>,
     composer_needs_sync: bool,
@@ -157,6 +159,7 @@ impl Shell {
             search,
             editor: None,
             agents: HashMap::new(),
+            retiring_agents: Vec::new(),
             pending: Vec::new(),
             scroller,
             composer_needs_sync: false,
@@ -387,6 +390,9 @@ impl Shell {
     }
 
     fn apply_agent_event(&mut self, id: String, event: AgentEvent) {
+        if !self.workspace.chats.iter().any(|chat| chat.id == id) {
+            return;
+        }
         match event {
             AgentEvent::Executable(path) => {
                 self.agents.entry(id).or_default().executable_path = Some(path)
@@ -516,6 +522,15 @@ impl Shell {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retiring_agents.retain(|handle| {
+            loop {
+                match handle.events.try_recv() {
+                    Ok(AgentEvent::Closed) | Err(mpsc::TryRecvError::Disconnected) => return false,
+                    Err(mpsc::TryRecvError::Empty) => return true,
+                    Ok(_) => {}
+                }
+            }
+        });
         let mut changed = false;
         while let Ok(event) = self.store.events.try_recv() {
             changed = true;
@@ -674,6 +689,9 @@ impl Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
+        for handle in &self.retiring_agents {
+            handle.request_shutdown();
+        }
         for live in self.agents.values() {
             if let Some(handle) = &live.handle {
                 handle.request_shutdown();
@@ -690,6 +708,7 @@ impl Drop for Shell {
             self.apply_agent_event(id, event);
         }
         self.agents.clear();
+        self.retiring_agents.clear();
         self.workspace.recover_interrupted();
         if self.loaded {
             self.store.save(self.revision + 1, self.workspace.clone());

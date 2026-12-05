@@ -105,11 +105,15 @@ impl Shell {
                 );
         }
         let Some(chat) = chat else {
+            let has_projects = !self.workspace.projects.is_empty();
             return pane.child(div().flex_1().flex().flex_col().items_center().justify_center().gap_4()
                 .child(div().text_size(px(40.)).text_color(rgb(ACCENT)).child("✦"))
-                .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Место для ваших проектов"))
+                .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).child(if has_projects { "Откройте или создайте чат" } else { "Место для ваших проектов" }))
                 .child(div().max_w(px(460.)).text_center().text_color(rgb(MUTED)).child("Папки, задачи и разговоры с агентом — в одном рабочем пространстве."))
-                .child(Button::new("first-project").label("Создать проект").primary().disabled(!self.loaded).on_click(cx.listener(|this,_,window,cx|this.edit(EditKind::Project(None),window,cx)))))
+                .child(Button::new("first-project").label(if has_projects { "Новый чат" } else { "Создать проект" }).primary().disabled(!self.loaded).on_click(cx.listener(|this,_,window,cx| {
+                    if let Some(project) = this.workspace.projects.first().map(|p| p.id.clone()) { this.new_chat(&project, window, cx); }
+                    else { this.edit(EditKind::Project(None),window,cx); }
+                }))))
                 .into_any_element();
         };
         let id = chat.id.clone();

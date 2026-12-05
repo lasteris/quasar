@@ -63,3 +63,7 @@
 - Owner requested the active agy path and a PanelLeft toggle matching the screenshot. Added an always-visible top toolbar with copyable path; the project sidebar is fully hidden and its state persisted in optional backward-compatible metadata.
 - Local launch reports the exact executable argument after PATH resolution; SSH resolves agy with command -v, reports it on stderr, then execs that same quoted path. Agent stdout remains ACP-only.
 - Verification: 28/28 tests, fmt, Clippy -D warnings and desktop build passed. Existing database roundtrip now includes a hidden sidebar; transport verifies the reported local path.
+
+- Added chat deletion from the visible ellipsis and context menu, with a native GPUI confirmation dialog. Deletion removes the chat, draft and associated messages, cancels queued sends, and chooses a surviving chat without modifying project folders.
+- Active agents are cancelled and retired outside the visible chat map; event queues are drained without blocking the UI, and app shutdown still joins those handles. Late events for deleted chats are ignored.
+- Deletion model and real-database-reopen tests observed RED before implementation, then GREEN. Final validation: 30/30 tests, fmt, Clippy -D warnings and native build passed.

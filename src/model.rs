@@ -84,6 +84,28 @@ impl Submission {
 }
 
 impl Workspace {
+    pub fn remove_chat(&mut self, id: &str) -> Result<()> {
+        let project_id = self
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?
+            .project_id
+            .clone();
+        self.chats.retain(|chat| chat.id != id);
+        self.messages.retain(|message| message.chat_id != id);
+        if self.selected_chat.as_deref() == Some(id) {
+            self.selected_chat = self
+                .chats
+                .iter()
+                .rev()
+                .find(|chat| chat.project_id == project_id)
+                .or_else(|| self.chats.last())
+                .map(|chat| chat.id.clone());
+        }
+        Ok(())
+    }
+
     pub fn begin_submission(&mut self, submission: &Submission) -> Result<String> {
         ensure!(!submission.text.trim().is_empty(), "Введите сообщение");
         let chat = self
