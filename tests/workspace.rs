@@ -1,5 +1,37 @@
 use quasar::model::{Message, Workspace};
 
+#[cfg(feature = "storage")]
+#[test]
+fn appearance_survives_reopen_without_changing_workspace_content() {
+    let data = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::default();
+    let project = ws
+        .add_remote_project("Theme", vec!["/srv/theme".into()], None, "devbox")
+        .unwrap();
+    let chat = ws.add_chat(&project).unwrap();
+    ws.append_message(&chat, "user", "Кириллица и сохранённая история", "complete")
+        .unwrap();
+    let mut legacy = serde_json::to_value(&ws).unwrap();
+    legacy.as_object_mut().unwrap().remove("light_theme");
+    assert!(
+        !serde_json::from_value::<Workspace>(legacy)
+            .unwrap()
+            .light_theme
+    );
+    for light in [true, false] {
+        ws.light_theme = light;
+        {
+            let mut store = quasar::store::Store::open(data.path()).unwrap();
+            store.save(&ws).unwrap();
+        }
+        let restored = quasar::store::Store::open(data.path())
+            .unwrap()
+            .load()
+            .unwrap();
+        assert_eq!(restored, ws);
+    }
+}
+
 #[test]
 fn moving_projects_preserves_folders_and_chat_identity() {
     let folder = tempfile::tempdir().unwrap();

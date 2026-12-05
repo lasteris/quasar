@@ -67,6 +67,8 @@ pub struct Workspace {
     pub selected_chat: Option<String>,
     #[serde(default)]
     pub sidebar_hidden: bool,
+    #[serde(default)]
+    pub light_theme: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -24,6 +24,7 @@ struct Metadata {
     version: i64,
     selected_chat: Option<String>,
     sidebar_hidden: Option<bool>,
+    light_theme: Option<bool>,
     groups: Vec<String>,
     projects: Vec<String>,
     chats: Vec<String>,
@@ -62,7 +63,7 @@ impl Store {
             let mut result = self.db.query("SELECT VALUE data FROM q_meta:workspace; SELECT VALUE data FROM q_group; SELECT VALUE data FROM q_project; SELECT VALUE data FROM q_chat; SELECT VALUE data FROM q_message;").await?.check()?;
             let mut meta:Vec<Metadata> = result.take(0)?;
             let mut ws = Workspace {groups:result.take::<Vec<Group>>(1)?,projects:result.take::<Vec<Project>>(2)?,
-                chats:result.take::<Vec<Chat>>(3)?,messages:result.take::<Vec<Message>>(4)?,selected_chat:None,sidebar_hidden:false};
+                chats:result.take::<Vec<Chat>>(3)?,messages:result.take::<Vec<Message>>(4)?,selected_chat:None,sidebar_hidden:false,light_theme:false};
             if let Some(meta) = meta.pop() {
                 ensure!(meta.version == 1,"Неизвестная версия базы: {}",meta.version);
                 restore_order(&mut ws.groups,&meta.groups,|v|&v.id)?;
@@ -71,6 +72,7 @@ impl Store {
                 restore_order(&mut ws.messages,&meta.messages,|v|&v.id)?;
                 ws.selected_chat = meta.selected_chat;
                 ws.sidebar_hidden = meta.sidebar_hidden.unwrap_or(false);
+                ws.light_theme = meta.light_theme.unwrap_or(false);
             } else {
                 ensure!(ws == Workspace::default(),"Метаданные базы отсутствуют; восстановите резервную копию");
             }
@@ -88,6 +90,7 @@ impl Store {
             version: 1,
             selected_chat: ws.selected_chat.clone(),
             sidebar_hidden: Some(ws.sidebar_hidden),
+            light_theme: Some(ws.light_theme),
             groups: ws.groups.iter().map(|v| v.id.clone()).collect(),
             projects: ws.projects.iter().map(|v| v.id.clone()).collect(),
             chats: ws.chats.iter().map(|v| v.id.clone()).collect(),

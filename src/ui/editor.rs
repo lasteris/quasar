@@ -251,6 +251,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = palette(cx);
         let Some(editor) = &self.editor else {
             return div().into_any_element();
         };
@@ -278,8 +279,8 @@ impl Shell {
                         div()
                             .size(px(42.))
                             .rounded_xl()
-                            .bg(rgb(0x302a41))
-                            .text_color(rgb(ACCENT))
+                            .bg(rgb(colors.selected))
+                            .text_color(rgb(colors.accent))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -301,14 +302,14 @@ impl Shell {
                             .child(
                                 div()
                                     .text_size(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(title),
                             )
                             .when(is_project, |s| {
                                 s.child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors.muted))
                                         .child("Папки и чаты в одном месте"),
                                 )
                             }),
@@ -329,11 +330,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(field_label("Название"))
+                    .child(field_label("Название", colors))
                     .child(Input::new(&editor.name)),
             );
         if is_project {
-            let mut segment = div().p_1().rounded_lg().bg(rgb(BG)).flex().gap_1();
+            let mut segment = div().p_1().rounded_lg().bg(rgb(colors.bg)).flex().gap_1();
             for (id, label, is_remote, icon) in [
                 ("local", "Компьютер", false, IconName::Monitor),
                 ("remote", "SSH сервер", true, IconName::Server),
@@ -361,12 +362,12 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(field_label("Подключение"))
+                        .child(field_label("Подключение", colors))
                         .child(Input::new(&editor.host))
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child("Ключи и настройки из вашего SSH config"),
                         ),
                 );
@@ -377,7 +378,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(field_label(&format!("Папки · {count}")))
+                    .child(field_label(&format!("Папки · {count}"), colors))
                     .when(!remote && count > 0, |s| {
                         s.child(
                             Button::new("add-folder-top")
@@ -400,16 +401,16 @@ impl Shell {
                         .id(("folder-card", index))
                         .p_3()
                         .rounded_lg()
-                        .bg(rgb(BG))
+                        .bg(rgb(colors.bg))
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(colors.border))
                         .flex()
                         .items_center()
                         .gap_3()
                         .child(
                             Icon::new(IconName::Folder)
                                 .size(px(19.))
-                                .text_color(rgb(ACCENT)),
+                                .text_color(rgb(colors.accent)),
                         )
                         .child(
                             div()
@@ -427,7 +428,7 @@ impl Shell {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors.muted))
                                         .text_ellipsis()
                                         .child(path.clone()),
                                 ),
@@ -499,14 +500,14 @@ impl Shell {
                         .id("folder-drop-area")
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(BG))
+                        .border_color(rgb(colors.border))
+                        .bg(rgb(colors.bg))
                         .py(if count == 0 { px(25.) } else { px(12.) })
                         .px_4()
                         .cursor_pointer()
-                        .hover(|s| s.border_color(rgb(ACCENT)).bg(rgb(0x25212f)))
-                        .drag_over::<ExternalPaths>(|s, _, _, _| {
-                            s.bg(rgb(0x342946)).border_color(rgb(ACCENT))
+                        .hover(|s| s.border_color(rgb(colors.accent)).bg(rgb(colors.selected)))
+                        .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                            s.bg(rgb(colors.selected)).border_color(rgb(colors.accent))
                         })
                         .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                             this.add_editor_folders(
@@ -530,7 +531,7 @@ impl Shell {
                                     s.child(
                                         Icon::new(IconName::FolderPlus)
                                             .size(px(27.))
-                                            .text_color(rgb(ACCENT)),
+                                            .text_color(rgb(colors.accent)),
                                     )
                                 })
                                 .child(div().text_sm().child(if self.folder_rx.is_some() {
@@ -591,7 +592,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(field_label("Группа"))
+                    .child(field_label("Группа", colors))
                     .child(group_selector),
             );
             if editor.new_group {
@@ -615,8 +616,8 @@ impl Shell {
                 div()
                     .p_3()
                     .rounded_lg()
-                    .bg(rgb(0x422b31))
-                    .text_color(rgb(0xffaaaa))
+                    .bg(rgb(colors.error_bg))
+                    .text_color(rgb(colors.error_text))
                     .text_sm()
                     .child(error.clone()),
             );
@@ -629,15 +630,20 @@ impl Shell {
             .px_6()
             .py_4()
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(if is_project {
-                "Папки остаются на своих местах"
-            } else {
-                ""
-            }))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(colors.muted))
+                    .child(if is_project {
+                        "Папки остаются на своих местах"
+                    } else {
+                        ""
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -678,9 +684,9 @@ impl Shell {
                     .w(px(580.))
                     .max_h(relative(0.94))
                     .rounded_xl()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(colors.panel))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .shadow_2xl()
                     .flex()
                     .flex_col()
@@ -696,11 +702,11 @@ impl Shell {
             .into_any_element()
     }
 }
-fn field_label(text: &str) -> AnyElement {
+fn field_label(text: &str, colors: Palette) -> AnyElement {
     div()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(colors.muted))
         .child(text.to_owned())
         .into_any_element()
 }

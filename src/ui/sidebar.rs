@@ -8,14 +8,15 @@ struct DraggedProject {
     name: String,
 }
 impl Render for DraggedProject {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .px_4()
             .py_3()
             .rounded_lg()
-            .bg(rgb(CARD))
+            .bg(rgb(colors.card))
             .border_1()
-            .border_color(rgb(ACCENT))
+            .border_color(rgb(colors.accent))
             .shadow_lg()
             .flex()
             .gap_2()
@@ -23,7 +24,7 @@ impl Render for DraggedProject {
             .child(
                 Icon::new(IconName::Folder)
                     .size(px(17.))
-                    .text_color(rgb(ACCENT)),
+                    .text_color(rgb(colors.accent)),
             )
             .child(self.name.clone())
     }
@@ -120,6 +121,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = palette(cx);
         let query = self.search.read(cx).value().to_lowercase();
         let mut list = div()
             .id("project-tree")
@@ -162,8 +164,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .drag_over::<DraggedProject>(|s, _, _, _| {
-                        s.bg(rgb(0x342946)).border_1().border_color(rgb(ACCENT))
+                    .drag_over::<DraggedProject>(move |s, _, _, _| {
+                        s.bg(rgb(colors.selected))
+                            .border_1()
+                            .border_color(rgb(colors.accent))
                     })
                     .on_drop(cx.listener(move |this, drag: &DraggedProject, _, cx| {
                         this.move_to_group(&drag.id, destination.clone(), cx)
@@ -178,9 +182,9 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child(
                                 Icon::new(if collapsed {
                                     IconName::ChevronRight
@@ -193,7 +197,7 @@ impl Shell {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(0x6d6d7d))
+                                    .text_color(rgb(colors.muted))
                                     .child(count.to_string()),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -270,8 +274,8 @@ impl Shell {
                         .items_center()
                         .gap_1()
                         .rounded_lg()
-                        .when(active, |s| s.bg(rgb(0x27262c)))
-                        .hover(|s| s.bg(rgb(CARD)))
+                        .when(active, |s| s.bg(rgb(colors.selected)))
+                        .hover(|s| s.bg(rgb(colors.card)))
                         .on_drag(
                             DraggedProject {
                                 id: project.id.clone(),
@@ -305,14 +309,16 @@ impl Shell {
                                         IconName::FolderOpen
                                     })
                                     .size(px(18.))
-                                    .text_color(rgb(if active { ACCENT } else { MUTED })),
+                                    .text_color(rgb(
+                                        if active { colors.accent } else { colors.muted },
+                                    )),
                                 )
                                 .child(div().text_ellipsis().child(project.name.clone()))
                                 .when(project.ssh_host.is_some(), |s| {
                                     s.child(
                                         Icon::new(IconName::Server)
                                             .size(px(12.))
-                                            .text_color(rgb(MUTED)),
+                                            .text_color(rgb(colors.muted)),
                                     )
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -371,9 +377,11 @@ impl Shell {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .when(selected, |s| s.bg(rgb(CARD)).text_color(rgb(TEXT)))
-                                .when(!selected, |s| s.text_color(rgb(0xb7b7c2)))
-                                .hover(|s| s.bg(rgb(CARD)))
+                                .when(selected, |s| {
+                                    s.bg(rgb(colors.card)).text_color(rgb(colors.text))
+                                })
+                                .when(!selected, |s| s.text_color(rgb(colors.muted)))
+                                .hover(|s| s.bg(rgb(colors.card)))
                                 .child(
                                     div()
                                         .flex_1()
@@ -383,7 +391,9 @@ impl Shell {
                                         .child(chat.title.clone()),
                                 )
                                 .when(busy, |s| {
-                                    s.child(div().size(px(6.)).rounded_full().bg(rgb(ACCENT)))
+                                    s.child(
+                                        div().size(px(6.)).rounded_full().bg(rgb(colors.accent)),
+                                    )
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.select_chat(&id, window, cx)
@@ -416,7 +426,7 @@ impl Shell {
                 div()
                     .p_3()
                     .mt_4()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .text_sm()
                     .child("Добавьте первую папку — Quasar соберёт её в проект."),
             );
@@ -425,9 +435,9 @@ impl Shell {
             .w(px(294.))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(PANEL))
+            .bg(rgb(colors.panel))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .flex()
             .flex_col()
             .child(
@@ -442,7 +452,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(23.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child("Quasar"),
                     ),
             )
@@ -507,9 +517,9 @@ impl Shell {
                     .px_5()
                     .py_4()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .flex()
                     .flex_col()
                     .gap_1()

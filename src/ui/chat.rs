@@ -8,6 +8,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let colors = palette(cx);
         let chat = self
             .workspace
             .selected_chat
@@ -44,7 +45,7 @@ impl Shell {
                 .items_center()
                 .gap_3()
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(colors.border))
                 .child(
                     Button::new("toggle-sidebar")
                         .icon(IconName::PanelLeft)
@@ -61,13 +62,13 @@ impl Shell {
                             cx.notify();
                         })),
                 )
-                .child(div().text_xs().text_color(rgb(MUTED)).child("agy"))
+                .child(div().text_xs().text_color(rgb(colors.muted)).child("agy"))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors.muted))
                         .text_ellipsis()
                         .child(agent_location),
                 )
@@ -83,6 +84,27 @@ impl Shell {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                             }
                         }),
+                )
+                .child(
+                    Button::new("toggle-theme")
+                        .icon(if self.workspace.light_theme {
+                            IconName::Moon
+                        } else {
+                            IconName::Sun
+                        })
+                        .ghost()
+                        .tooltip(if self.workspace.light_theme {
+                            "Тёмная тема · Graphite"
+                        } else {
+                            "Светлая тема · Бумага"
+                        })
+                        .disabled(!self.loaded)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workspace.light_theme = !this.workspace.light_theme;
+                            appearance::apply(this.workspace.light_theme, cx);
+                            this.save();
+                            cx.notify();
+                        })),
                 ),
         );
         if let Some(error) = &self.error {
@@ -91,7 +113,7 @@ impl Shell {
                     div()
                         .px_5()
                         .py_3()
-                        .bg(rgb(0x48292d))
+                        .bg(rgb(colors.error_bg))
                         .flex()
                         .items_center()
                         .gap_3()
@@ -107,9 +129,9 @@ impl Shell {
         let Some(chat) = chat else {
             let has_projects = !self.workspace.projects.is_empty();
             return pane.child(div().flex_1().flex().flex_col().items_center().justify_center().gap_4()
-                .child(div().text_size(px(40.)).text_color(rgb(ACCENT)).child("✦"))
-                .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).child(if has_projects { "Откройте или создайте чат" } else { "Место для ваших проектов" }))
-                .child(div().max_w(px(460.)).text_center().text_color(rgb(MUTED)).child("Папки, задачи и разговоры с агентом — в одном рабочем пространстве."))
+                .child(div().text_size(px(40.)).text_color(rgb(colors.accent)).child("✦"))
+                .child(div().text_size(px(28.)).font_weight(FontWeight::MEDIUM).child(if has_projects { "Откройте или создайте чат" } else { "Место для ваших проектов" }))
+                .child(div().max_w(px(460.)).text_center().text_color(rgb(colors.muted)).child("Папки, задачи и разговоры с агентом — в одном рабочем пространстве."))
                 .child(Button::new("first-project").label(if has_projects { "Новый чат" } else { "Создать проект" }).primary().disabled(!self.loaded).on_click(cx.listener(|this,_,window,cx| {
                     if let Some(project) = this.workspace.projects.first().map(|p| p.id.clone()) { this.new_chat(&project, window, cx); }
                     else { this.edit(EditKind::Project(None),window,cx); }
@@ -149,7 +171,7 @@ impl Shell {
                 .h(px(83.))
                 .flex_shrink_0()
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(colors.border))
                 .px_6()
                 .flex()
                 .items_center()
@@ -163,7 +185,7 @@ impl Shell {
                         .min_w_0()
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(17.))
                                 .text_ellipsis()
                                 .child(chat.title),
@@ -171,7 +193,7 @@ impl Shell {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .text_ellipsis()
                                 .child(format!(
                                     "{project_name}  /  {environment}  /  {}",
@@ -207,7 +229,7 @@ impl Shell {
                     .child(div().text_size(px(30.)).child("С чего начнём?"))
                     .child(
                         div()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors.muted))
                             .child("Агент работает с папками этого чата."),
                     ),
             );
@@ -254,8 +276,8 @@ impl Shell {
                                     .max_w(px(900.))
                                     .p_4()
                                     .rounded_xl()
-                                    .when(user, |s| s.bg(rgb(CARD)))
-                                    .when(tool, |s| s.border_1().border_color(rgb(BORDER)))
+                                    .when(user, |s| s.bg(rgb(colors.card)))
+                                    .when(tool, |s| s.border_1().border_color(rgb(colors.border)))
                                     .child(
                                         div()
                                             .flex()
@@ -265,13 +287,13 @@ impl Shell {
                                             .child(
                                                 div()
                                                     .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(if message.status == "error" {
-                                                        0xff9a9a
+                                                        colors.error_text
                                                     } else if user {
-                                                        MUTED
+                                                        colors.muted
                                                     } else {
-                                                        ACCENT
+                                                        colors.accent
                                                     }))
                                                     .child(format!("{title}{status}")),
                                             )
@@ -290,10 +312,14 @@ impl Shell {
                                                 }),
                                             ),
                                     )
-                                    .child(TextView::markdown(
-                                        SharedString::from(format!("body-{}", message.id)),
-                                        text,
-                                    )),
+                                    .child(
+                                        div().text_size(px(16.)).line_height(relative(1.55)).child(
+                                            TextView::markdown(
+                                                SharedString::from(format!("body-{}", message.id)),
+                                                text,
+                                            ),
+                                        ),
+                                    ),
                             )
                             .into_any_element()
                     },
@@ -352,14 +378,14 @@ impl Shell {
                     .p_4()
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(ACCENT))
-                    .bg(rgb(PANEL))
+                    .border_color(rgb(colors.accent))
+                    .bg(rgb(colors.panel))
                     .flex()
                     .flex_col()
                     .gap_3()
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child("Агент запрашивает разрешение"),
                     )
                     .child(
@@ -426,9 +452,16 @@ impl Shell {
             let menu_category = category.clone();
             let selector = Button::new(SharedString::from(format!("config-{config_id}")))
                 .label(current)
-                .icon(IconName::ChevronDown)
+                .icon(if category == "mode" {
+                    permission_icon(&current_value)
+                } else {
+                    IconName::ChevronDown
+                })
                 .ghost()
                 .small()
+                .when(category == "mode", |button| {
+                    button.tooltip(permission_description(&current_value))
+                })
                 .disabled(busy || connecting || config_pending)
                 .dropdown_menu(move |mut menu, _, _| {
                     for choice in &choices {
@@ -438,20 +471,24 @@ impl Shell {
                         let owner = owner.clone();
                         let chat_id = chat_id.clone();
                         let config_id = config_id.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(config_label(&menu_category, choice))
-                                .checked(value == current_value)
-                                .on_click(move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.change_config(
-                                            &chat_id,
-                                            config_id.clone(),
-                                            value.clone(),
-                                            cx,
-                                        )
-                                    });
-                                }),
-                        );
+                        let label = config_label(&menu_category, choice);
+                        let item = if menu_category == "mode" {
+                            permission_menu_item(&value, label)
+                        } else {
+                            PopupMenuItem::new(label)
+                        };
+                        menu = menu.item(item.checked(value == current_value).on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.change_config(
+                                        &chat_id,
+                                        config_id.clone(),
+                                        value.clone(),
+                                        cx,
+                                    )
+                                });
+                            },
+                        ));
                     }
                     menu
                 });
@@ -465,12 +502,16 @@ impl Shell {
             model_controls = model_controls.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("Загружаем модели…"),
             );
         } else if config_pending {
-            model_controls =
-                model_controls.child(div().text_sm().text_color(rgb(ACCENT)).child("Применяем…"));
+            model_controls = model_controls.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(colors.accent))
+                    .child("Применяем…"),
+            );
         } else if !connected {
             let retry_id = id.clone();
             model_controls = model_controls.child(
@@ -488,7 +529,7 @@ impl Shell {
             model_controls = model_controls.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("Модель задаёт agy"),
             );
         }
@@ -498,15 +539,16 @@ impl Shell {
                 div()
                     .p_3()
                     .rounded_xl()
-                    .bg(rgb(CARD))
+                    .bg(rgb(colors.card))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(
                         Textarea::new(&self.composer)
                             .appearance(false)
+                            .text_size(px(16.))
                             .disabled(!self.loaded),
                     )
                     .child(
@@ -555,11 +597,50 @@ impl Shell {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child("Enter — отправить · Shift+Enter — новая строка"),
             );
         pane.child(footer).into_any_element()
     }
+}
+
+fn permission_icon(value: &str) -> IconName {
+    if value == "policy" {
+        IconName::Settings
+    } else {
+        IconName::ShieldCheck
+    }
+}
+
+fn permission_description(value: &str) -> &'static str {
+    if value == "policy" {
+        "Решения принимает agy по своим настройкам. Без запросов Quasar; действия, требующие подтверждения в CLI, могут быть отклонены."
+    } else {
+        "Команды и изменения требуют вашего подтверждения в Quasar. Чтение файлов выполняется по правилам agy."
+    }
+}
+
+fn permission_menu_item(value: &str, label: String) -> PopupMenuItem {
+    let description = permission_description(value);
+    let accessible = format!("{label}. {description}");
+    PopupMenuItem::element(move |_, cx| {
+        let colors = palette(cx);
+        div()
+            .w(px(280.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().font_weight(FontWeight::MEDIUM).child(label.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(colors.muted))
+                    .child(description),
+            )
+    })
+    .accessibility_label(accessible)
+    .icon(permission_icon(value))
 }
 
 fn config_label(category: &str, choice: &Value) -> String {

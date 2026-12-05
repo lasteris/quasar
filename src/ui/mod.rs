@@ -24,13 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: u32 = 0x19191c;
-const PANEL: u32 = 0x202023;
-const CARD: u32 = 0x2a2a30;
-const BORDER: u32 = 0x35353d;
-const TEXT: u32 = 0xe9e9ee;
-const MUTED: u32 = 0x9999a7;
-const ACCENT: u32 = 0xb9a4ff;
+use crate::appearance::{self, Palette, palette};
 
 #[derive(Clone)]
 enum EditKind {
@@ -555,6 +549,7 @@ impl Shell {
             match event {
                 StoreEvent::Loaded(mut workspace) => {
                     workspace.recover_interrupted();
+                    appearance::apply(workspace.light_theme, cx);
                     self.workspace = workspace;
                     self.loaded = true;
                     self.storage_failed = false;
@@ -736,13 +731,14 @@ impl Drop for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         div()
             .relative()
             .size_full()
             .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .font_family("Segoe UI")
+            .bg(rgb(colors.bg))
+            .text_color(rgb(colors.text))
+            .font_family(component::Theme::global(cx).font_family.clone())
             .text_size(px(14.))
             .when(!self.workspace.sidebar_hidden, |view| {
                 view.child(self.render_sidebar(window, cx))

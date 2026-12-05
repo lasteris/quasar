@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod appearance;
 mod ui;
 mod window_layout;
 use gpui_kit::*;
@@ -12,20 +13,7 @@ fn main() {
     }
     application().with_assets(QuasarAssets).run(|cx| {
         init(cx);
-        component::Theme::change(component::ThemeMode::Dark, None, cx);
-        let theme = component::Theme::global_mut(cx);
-        theme.colors.primary = rgb(0xb9a4ff).into();
-        theme.colors.primary_foreground = rgb(0x19191c).into();
-        theme.colors.primary_hover = rgb(0xc9baff).into();
-        theme.colors.primary_active = rgb(0xa58ae8).into();
-        theme.colors.ring = rgb(0xb9a4ff).into();
-        theme.colors.button_primary = rgb(0xb9a4ff).into();
-        theme.colors.button_primary_foreground = rgb(0x19191c).into();
-        theme.colors.button_primary_hover = rgb(0xc9baff).into();
-        theme.colors.button_primary_active = rgb(0xa58ae8).into();
-        theme.font_size = px(14.);
-        theme.focus_ring = false;
-        theme.radius = px(8.);
+        appearance::init(cx);
         let display = cx.primary_display();
         let work_area = display
             .as_ref()
