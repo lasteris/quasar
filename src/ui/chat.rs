@@ -14,7 +14,77 @@ impl Shell {
             .as_ref()
             .and_then(|id| self.workspace.chats.iter().find(|c| &c.id == id))
             .cloned();
-        let mut pane = div().flex_1().min_w_0().h_full().flex().flex_col();
+        let (agent_location, copy_path) = if let Some(chat) = &chat {
+            let known_path = self
+                .agents
+                .get(&chat.id)
+                .and_then(|a| a.executable_path.clone());
+            if let Some(host) = &chat.ssh_host {
+                let label = known_path.as_deref().unwrap_or("определяем путь agy…");
+                (format!("SSH · {host} · {label}"), known_path)
+            } else {
+                let path = known_path.unwrap_or_else(|| self.local_agy.to_string_lossy().into());
+                (path.clone(), Some(path))
+            }
+        } else {
+            let path = self.local_agy.to_string_lossy().to_string();
+            (path.clone(), Some(path))
+        };
+        let tooltip = if let Some(path) = &copy_path {
+            format!("Скопировать путь: {path}")
+        } else {
+            agent_location.clone()
+        };
+        let mut pane = div().flex_1().min_w_0().h_full().flex().flex_col().child(
+            div()
+                .h(px(48.))
+                .flex_shrink_0()
+                .px_4()
+                .flex()
+                .items_center()
+                .gap_3()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    Button::new("toggle-sidebar")
+                        .icon(IconName::PanelLeft)
+                        .ghost()
+                        .tooltip(if self.workspace.sidebar_hidden {
+                            "Показать боковую панель"
+                        } else {
+                            "Скрыть боковую панель"
+                        })
+                        .disabled(!self.loaded)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workspace.sidebar_hidden = !this.workspace.sidebar_hidden;
+                            this.save();
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child("agy"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .text_ellipsis()
+                        .child(agent_location),
+                )
+                .child(
+                    Button::new("copy-agy-path")
+                        .icon(IconName::Copy)
+                        .ghost()
+                        .small()
+                        .tooltip(tooltip)
+                        .disabled(copy_path.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(path) = &copy_path {
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                            }
+                        }),
+                ),
+        );
         if let Some(error) = &self.error {
             pane =
                 pane.child(

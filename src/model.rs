@@ -61,6 +61,8 @@ pub struct Workspace {
     pub chats: Vec<Chat>,
     pub messages: Vec<Message>,
     pub selected_chat: Option<String>,
+    #[serde(default)]
+    pub sidebar_hidden: bool,
 }
 
 #[derive(Debug, Clone)]

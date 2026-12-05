@@ -59,6 +59,7 @@ struct LiveChat {
     config: Vec<Value>,
     connecting: bool,
     config_pending: bool,
+    executable_path: Option<String>,
     tools: HashMap<String, String>,
     pending_session_save: Option<(u64, String)>,
 }
@@ -87,6 +88,7 @@ pub struct Shell {
     composer_needs_sync: bool,
     folder_rx: Option<(EntityId, mpsc::Receiver<Option<Vec<PathBuf>>>)>,
     send_requested: Option<Submission>,
+    local_agy: PathBuf,
 }
 
 impl Shell {
@@ -160,6 +162,7 @@ impl Shell {
             composer_needs_sync: false,
             folder_rx: None,
             send_requested: None,
+            local_agy: acp::find_agy(),
         }
     }
 
@@ -285,8 +288,13 @@ impl Shell {
         live.connecting = true;
         live.config_pending = false;
         live.config.clear();
+        live.executable_path = if chat.ssh_host.is_none() {
+            Some(self.local_agy.to_string_lossy().into())
+        } else {
+            None
+        };
         live.handle = Some(AgentHandle::spawn(LaunchConfig {
-            executable: acp::find_agy(),
+            executable: self.local_agy.clone(),
             arguments: vec!["acp".into()],
             cwd: folder.into(),
             folders: chat.folders.iter().map(PathBuf::from).collect(),
@@ -380,6 +388,9 @@ impl Shell {
 
     fn apply_agent_event(&mut self, id: String, event: AgentEvent) {
         match event {
+            AgentEvent::Executable(path) => {
+                self.agents.entry(id).or_default().executable_path = Some(path)
+            }
             AgentEvent::Ready { session_id, config } => {
                 if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
                     chat.session_id = Some(session_id.clone());
@@ -696,7 +707,9 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .child(self.render_sidebar(window, cx))
+            .when(!self.workspace.sidebar_hidden, |view| {
+                view.child(self.render_sidebar(window, cx))
+            })
             .child(self.render_chat(window, cx))
             .when(self.editor.is_some(), |view| {
                 view.child(self.render_editor(window, cx))

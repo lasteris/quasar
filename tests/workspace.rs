@@ -107,6 +107,7 @@ fn persisted_workspace_reopens_with_unicode_and_session_ids() {
         .unwrap();
     let chat = ws.add_chat(&project).unwrap();
     ws.chats[0].session_id = Some("session-unchanged".into());
+    ws.sidebar_hidden = true;
     ws.chats[0].draft = "Черновик 🪐".into();
     ws.append_message(&chat, "assistant", "Сохранённый ответ", "complete")
         .unwrap();

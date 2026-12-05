@@ -59,6 +59,7 @@ pub struct PermissionRequest {
 
 #[derive(Debug)]
 pub enum AgentEvent {
+    Executable(String),
     Ready {
         session_id: String,
         config: Vec<Value>,
@@ -102,7 +103,10 @@ pub fn ssh_arguments(host: &str, cwd: &str, folders: &[String]) -> Result<Vec<St
     fn quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "'\"'\"'"))
     }
-    let mut script = format!("cd {} && exec agy acp", quote(cwd));
+    let mut script = format!(
+        "cd {} && quasar_agy=$(command -v agy) && printf 'QUASAR_AGY_EXECUTABLE=%s\\n' \"$quasar_agy\" >&2 && exec \"$quasar_agy\" acp",
+        quote(cwd)
+    );
     for folder in folders.iter().filter(|f| f.as_str() != cwd) {
         script.push_str(&format!(" --add-dir {}", quote(folder)));
     }
@@ -202,6 +206,35 @@ pub fn find_agy() -> PathBuf {
     PathBuf::from(if cfg!(windows) { "agy.exe" } else { "agy" })
 }
 
+fn local_executable(program: &Path, cwd: &Path) -> PathBuf {
+    if program.is_absolute() {
+        return program.into();
+    }
+    if program.components().count() > 1 {
+        return cwd.join(program);
+    }
+    let mut names = vec![program.to_path_buf()];
+    if cfg!(windows) && program.extension().is_none() {
+        names.push(program.with_extension("exe"));
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&paths) {
+            let directory = if directory.is_absolute() {
+                directory
+            } else {
+                cwd.join(directory)
+            };
+            for name in &names {
+                let candidate = directory.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    program.into()
+}
+
 struct ProcessGuard(Child);
 impl Drop for ProcessGuard {
     fn drop(&mut self) {
@@ -251,6 +284,7 @@ fn run(
     commands: Receiver<AgentCommand>,
     events: &Sender<AgentEvent>,
 ) -> Result<()> {
+    let executable = local_executable(&config.executable, &config.cwd);
     let mut command = if let Some(host) = &config.ssh_host {
         let folders: Vec<_> = config
             .folders
@@ -266,7 +300,7 @@ fn run(
         command
     } else {
         valid_folders(&config.cwd, &config.folders)?;
-        let mut command = Command::new(&config.executable);
+        let mut command = Command::new(&executable);
         command.args(&config.arguments).current_dir(&config.cwd);
         for folder in &config.folders {
             if folder != &config.cwd {
@@ -289,6 +323,9 @@ fn run(
             .spawn()
             .context("Не удалось запустить agy. Проверьте установку или QUASAR_AGY")?,
     );
+    if config.ssh_host.is_none() {
+        let _ = events.send(AgentEvent::Executable(executable.to_string_lossy().into()));
+    }
     let mut stdin = process.0.stdin.take().context("Нет stdin agy")?;
     let stdout = process.0.stdout.take().context("Нет stdout agy")?;
     let stderr = process.0.stderr.take().context("Нет stderr agy")?;
@@ -331,7 +368,13 @@ fn run(
     let mut last_stderr = String::new();
     loop {
         while let Ok(line) = stderr_rx.try_recv() {
-            last_stderr = line;
+            if config.ssh_host.is_some()
+                && let Some(path) = line.strip_prefix("QUASAR_AGY_EXECUTABLE=")
+            {
+                let _ = events.send(AgentEvent::Executable(path.to_owned()));
+            } else {
+                last_stderr = line;
+            }
         }
         while let Ok(action) = commands.try_recv() {
             match action {

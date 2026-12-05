@@ -20,10 +20,15 @@ fn agent_with_session(folder: &std::path::Path, session: Option<&str>) -> AgentH
     })
 }
 fn event(agent: &AgentHandle) -> AgentEvent {
-    agent
-        .events
-        .recv_timeout(Duration::from_secs(15))
-        .expect("ACP event timeout")
+    loop {
+        let event = agent
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("ACP event timeout");
+        if !matches!(event, AgentEvent::Executable(_)) {
+            return event;
+        }
+    }
 }
 fn ready(agent: &AgentHandle) {
     match event(agent) {
@@ -179,4 +184,17 @@ fn model_can_be_selected_before_the_first_prompt() {
     );
     handle.prompt("show-config".into()).unwrap();
     assert_eq!(answer(&handle).0, "model-b");
+}
+
+#[test]
+fn reports_the_executable_used_for_the_local_process() {
+    let folder = tempfile::tempdir().unwrap();
+    let handle = agent(folder.path(), false);
+    let AgentEvent::Executable(path) = handle.events.recv_timeout(Duration::from_secs(15)).unwrap()
+    else {
+        panic!("expected executable path")
+    };
+    assert!(std::path::Path::new(&path).is_absolute());
+    assert!(std::path::Path::new(&path).is_file());
+    ready(&handle);
 }

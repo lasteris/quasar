@@ -59,3 +59,7 @@
 - Final: Ruling: live SSH remains unverified without a supplied configured VPS. Keep strict host checks and document setup. Cost: environment-specific remote connection issues may remain.
 - Final: Ruling: revised visual smoke remains unverified because the supported Computer Use helper repeatedly failed. Deliver the compiled build with this limitation. Cost: layout or pointer-interaction defects may remain despite source and core checks.
 - Live installed agy validation also passed: 8 advertised models, successful session/set_config_option to gemini-4-carbon, thought-level available, no prompt sent.
+
+- Owner requested the active agy path and a PanelLeft toggle matching the screenshot. Added an always-visible top toolbar with copyable path; the project sidebar is fully hidden and its state persisted in optional backward-compatible metadata.
+- Local launch reports the exact executable argument after PATH resolution; SSH resolves agy with command -v, reports it on stderr, then execs that same quoted path. Agent stdout remains ACP-only.
+- Verification: 28/28 tests, fmt, Clippy -D warnings and desktop build passed. Existing database roundtrip now includes a hidden sidebar; transport verifies the reported local path.

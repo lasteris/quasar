@@ -71,7 +71,9 @@ fn ssh_transport_quotes_remote_paths_and_rejects_option_injection() {
     assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
     assert!(args.contains(&"BatchMode=yes".to_string()));
     let command = args.last().unwrap();
-    assert!(command.contains("exec agy acp"));
+    assert!(command.contains("command -v agy"));
+    assert!(command.contains("QUASAR_AGY_EXECUTABLE="));
+    assert!(command.contains("exec \"$quasar_agy\" acp"));
     assert!(!command.contains("cd /srv/O'Reilly"));
     assert!(command.contains("--add-dir"));
 }
