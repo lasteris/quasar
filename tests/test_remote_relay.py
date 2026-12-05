@@ -55,4 +55,21 @@ class RelayTests(unittest.TestCase):
    finally:
     if p.poll() is None:p.kill();p.wait()
     p.stdout.close();p.stderr.close();p.stdin.close()
+ def test_remote_usage_action(self):
+  with tempfile.TemporaryDirectory() as folder:
+   p=subprocess.Popen([sys.executable,'-u',str(ROOT/'src/cli/remote.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+   try:
+    p.stdin.write(json.dumps({'action':'usage','cwd':folder,'folders':[],'mode':'policy','executable':[sys.executable,str(ROOT/'tests/fake_cli.py')]})+'\n');p.stdin.flush()
+    payload=None
+    for line in p.stdout:
+     if line.startswith('{'):
+      payload=json.loads(line);break
+    self.assertIsNotNone(payload)
+    self.assertEqual(payload['status'],'SUCCESS')
+    self.assertEqual(payload['command']['name'],'usage')
+    self.assertEqual(len(payload['command']['data']['groups']),2)
+    self.assertEqual(p.wait(timeout=5),0)
+   finally:
+    if p.poll() is None:p.kill();p.wait()
+    p.stdout.close();p.stderr.close();p.stdin.close()
 if __name__=='__main__':unittest.main()

@@ -1,6 +1,7 @@
 pub mod hooks;
 mod process;
 pub mod protocol;
+pub mod usage;
 
 pub use crate::acp::{AgentEvent, PermissionRequest, Update, find_agy};
 use anyhow::{Context, Result, bail, ensure};

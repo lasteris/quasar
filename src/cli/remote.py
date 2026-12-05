@@ -100,10 +100,15 @@ def main():
             'PreInvocation':[handler],
             'PreToolUse':[{'matcher':'*','hooks':[handler]}]}}), encoding='utf-8')
         (directory/'alive').write_text('alive')
-        catalog = config['action'] == 'catalog'
-        args = executable + (['models'] if catalog else [
-            '--input-format','stream-json','--output-format','stream-json','--add-dir',name])
-        if not catalog:
+        action = config['action']
+        one_shot = action in ('catalog', 'usage')
+        if action == 'catalog':
+            args = executable + ['models']
+        elif action == 'usage':
+            args = executable + ['usage', '--json']
+        else:
+            args = executable + [
+                '--input-format','stream-json','--output-format','stream-json','--add-dir',name]
             for folder in config['folders']:
                 if folder != str(cwd): args.extend(['--add-dir',folder])
             if config.get('session'): args.extend(['--conversation',config['session']])
@@ -122,7 +127,7 @@ def main():
         readers = [threading.Thread(target=lines,args=(process.stdout,'out'),daemon=True),
                    threading.Thread(target=lines,args=(process.stderr,'err'),daemon=True)]
         for reader in readers: reader.start()
-        if not catalog:
+        if not one_shot:
             process.stdin.write(json.dumps({'event':'user','message':{'content':config['prompt']}})+'\n')
             process.stdin.flush()
         process.stdin.close()

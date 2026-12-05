@@ -85,6 +85,7 @@ impl Shell {
                             }
                         }),
                 )
+                .child(self.quota_indicator(chat.as_ref(), colors, cx))
                 .child(
                     Button::new("toggle-theme")
                         .icon(if self.workspace.light_theme {

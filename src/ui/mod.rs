@@ -1,6 +1,7 @@
 mod chat;
 mod chat_actions;
 mod editor;
+mod quota;
 mod sidebar;
 
 use gpui_kit::component::{
@@ -85,6 +86,12 @@ pub struct Shell {
     folder_rx: Option<(EntityId, mpsc::Receiver<Option<Vec<PathBuf>>>)>,
     send_requested: Option<Submission>,
     local_agy: PathBuf,
+    quota: Option<cli::usage::QuotaSnapshot>,
+    quota_error: Option<String>,
+    quota_updated_at: Option<Instant>,
+    quota_rx: Option<mpsc::Receiver<std::result::Result<cli::usage::QuotaSnapshot, String>>>,
+    quota_open: bool,
+    quota_target_label: String,
 }
 
 impl Shell {
@@ -139,7 +146,7 @@ impl Shell {
             }
         })
         .detach();
-        Self {
+        let mut shell = Self {
             workspace: Workspace::default(),
             store: StoreHandle::spawn(data_directory()),
             loaded: false,
@@ -160,7 +167,15 @@ impl Shell {
             folder_rx: None,
             send_requested: None,
             local_agy: cli::find_agy(),
-        }
+            quota: None,
+            quota_error: None,
+            quota_updated_at: None,
+            quota_rx: None,
+            quota_open: false,
+            quota_target_label: "Этот компьютер".into(),
+        };
+        shell.start_initial_quota_fetch();
+        shell
     }
 
     fn save(&mut self) -> u64 {
@@ -663,6 +678,22 @@ impl Shell {
             self.folder_rx = None;
             changed = true;
         }
+        if let Some(rx) = &self.quota_rx
+            && let Ok(result) = rx.try_recv()
+        {
+            match result {
+                Ok(snapshot) => {
+                    self.quota = Some(snapshot);
+                    self.quota_error = None;
+                    self.quota_updated_at = Some(Instant::now());
+                }
+                Err(error) => {
+                    self.quota_error = Some(error);
+                }
+            }
+            self.quota_rx = None;
+            changed = true;
+        }
         if self.composer_needs_sync {
             self.composer_needs_sync = false;
             if let Some(id) = self.workspace.selected_chat.clone() {
@@ -746,6 +777,9 @@ impl Render for Shell {
             .child(self.render_chat(window, cx))
             .when(self.editor.is_some(), |view| {
                 view.child(self.render_editor(window, cx))
+            })
+            .when(self.quota_open, |view| {
+                view.child(self.render_quota_panel(window, cx))
             })
     }
 }

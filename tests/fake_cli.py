@@ -9,6 +9,37 @@ def option(name,default=None):
 if 'models' in args:
  print('gemini-test-high\tGemini Test (High)\ngemini-test-low\tGemini Test (Low)\nclaude-test-high\tClaude Test (High)',flush=True)
  sys.exit(0)
+if 'usage' in args:
+ emit({
+  'conversation_id':'',
+  'status':'SUCCESS',
+  'response':'Gemini Models\tFive Hour Limit Remaining\t84%\t2026-12-05T19:09:50Z\n',
+  'command':{
+   'name':'usage',
+   'data':{
+    'description':'Shared limits per group.',
+    'groups':[
+     {
+      'name':'Gemini Models',
+      'description':'Models within this group: Gemini Test',
+      'buckets':[
+       {'id':'gemini-weekly','name':'Weekly Limit Remaining','description':'Weekly','window':'weekly','remaining_fraction':0.95,'reset_time':'2026-12-11T19:30:46Z'},
+       {'id':'gemini-5h','name':'Five Hour Limit Remaining','description':'5h','window':'5h','remaining_fraction':0.84,'reset_time':'2026-12-05T19:09:50Z'}
+      ]
+     },
+     {
+      'name':'Claude and GPT models',
+      'description':'Models within this group: Claude Test',
+      'buckets':[
+       {'id':'3p-weekly','name':'Weekly Limit Remaining','description':'Weekly','window':'weekly','remaining_fraction':0.72,'reset_time':'2026-12-12T16:51:58Z'},
+       {'id':'3p-5h','name':'Five Hour Limit Remaining','description':'5h','window':'5h','remaining_fraction':0.61,'reset_time':'2026-12-05T21:51:58Z'}
+      ]
+     }
+    ]
+   }
+  }
+ })
+ sys.exit(0)
 if '--settings' in args:
  settings=json.loads(option('--settings'))
  if settings.get('agentMode') not in ('accept-edits','auto','plan'):
