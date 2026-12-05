@@ -76,7 +76,7 @@ impl Catalog {
     }
     pub fn config(&self, selected: Option<&str>, mode: &str) -> Vec<Value> {
         let current = selected.and_then(|s| self.0.iter().find(|m| m.slug == s));
-        let mut families = vec![json!({"value":"default", "name":"По умолчанию agy"})];
+        let mut families = vec![json!({"value":"default", "name":"Auto"})];
         for model in &self.0 {
             if !families.iter().any(|v| v["value"] == model.family) {
                 families.push(json!({"value":model.family,"name":model.label}));
