@@ -15,6 +15,7 @@ jobs:
         with:
           python-version: '3.x'
       - uses: Swatinem/rust-cache@v2
+      - run: python tests/test_remote_relay.py
       - run: ./scripts/build.ps1 -Check
       - run: ./scripts/build.ps1
       - uses: actions/upload-artifact@v4

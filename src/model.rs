@@ -37,6 +37,10 @@ pub struct Chat {
     #[serde(default)]
     pub title_is_custom: Option<bool>,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub cli_model: Option<String>,
+    #[serde(default)]
+    pub cli_mode: Option<String>,
     pub draft: String,
     pub created_at: i64,
     pub folders: Vec<String>,
@@ -235,6 +239,8 @@ impl Workspace {
             title: "Новый чат".into(),
             title_is_custom: None,
             session_id: None,
+            cli_model: None,
+            cli_mode: None,
             draft: String::new(),
             created_at: now(),
             folders: project.folders.clone(),

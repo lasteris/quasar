@@ -337,3 +337,41 @@ fn deleted_chat_and_messages_do_not_return_after_database_reopen() {
     assert!(loaded.selected_chat.is_none());
     assert_eq!(loaded.projects, ws.projects);
 }
+
+#[test]
+fn cli_choices_survive_database_reopen_and_legacy_chat_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut workspace = quasar::model::Workspace::default();
+    let project = workspace
+        .add_project("CLI", vec![dir.path().to_string_lossy().into()], None)
+        .unwrap();
+    let chat = workspace.add_chat(&project).unwrap();
+    workspace.chats[0].cli_model = Some("claude-opus-5-5-high".into());
+    workspace.chats[0].cli_mode = Some("review".into());
+    let encoded = serde_json::to_value(&workspace).unwrap();
+    let mut legacy = encoded.clone();
+    legacy["chats"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("cli_model");
+    legacy["chats"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("cli_mode");
+    let legacy: quasar::model::Workspace = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.chats[0].cli_model.is_none());
+    assert_eq!(legacy.chats[0].id, chat);
+    let db = dir.path().join("db");
+    {
+        let mut store = quasar::store::Store::open(&db).unwrap();
+        store.load().unwrap();
+        store.save(&workspace).unwrap();
+    }
+    let store = quasar::store::Store::open(&db).unwrap();
+    let restored = store.load().unwrap();
+    assert_eq!(
+        restored.chats[0].cli_model.as_deref(),
+        Some("claude-opus-5-5-high")
+    );
+    assert_eq!(restored.chats[0].cli_mode.as_deref(), Some("review"));
+}

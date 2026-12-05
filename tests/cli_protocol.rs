@@ -1,0 +1,69 @@
+use quasar::acp::{AgentEvent, Update};
+use quasar::cli::protocol::{Catalog, Decoder};
+use serde_json::json;
+
+#[test]
+fn catalog_groups_real_cli_model_levels_without_losing_slugs() {
+    let catalog = Catalog::parse("Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n").unwrap();
+    let mut selected = None;
+    catalog
+        .configure(&mut selected, "model", "claude-opus-5-5")
+        .unwrap();
+    assert_eq!(selected.as_deref(), Some("claude-opus-5-5-high"));
+    assert!(
+        catalog
+            .configure(&mut selected, "thought_level", "max")
+            .is_err()
+    );
+    assert_eq!(selected.as_deref(), Some("claude-opus-5-5-high"));
+    catalog
+        .configure(&mut selected, "model", "gemini-4-neon")
+        .unwrap();
+    catalog
+        .configure(&mut selected, "thought_level", "low")
+        .unwrap();
+    assert_eq!(selected.as_deref(), Some("gemini-4-neon-low"));
+    let cfg = catalog.config(selected.as_deref(), "review");
+    assert_eq!(cfg[0]["currentValue"], "gemini-4-neon");
+    assert_eq!(cfg[1]["currentValue"], "low");
+}
+#[test]
+fn stream_keeps_unicode_and_does_not_duplicate_final_response() {
+    let mut decoder = Decoder::new(Some("session-a".into()));
+    assert!(
+        decoder
+            .decode(&json!({"event":"init","conversation_id":"session-a"}))
+            .unwrap()
+            .is_empty()
+    );
+    let events=decoder.decode(&json!({"event":"step_update","step_update":{"conversation_id":"session-a","step_type":"agent_response","text_delta":"Привет 🌟"}})).unwrap();
+    assert!(matches!(&events[..], [AgentEvent::Update(Update::Text(t))] if t=="Привет 🌟"));
+    let events=decoder.decode(&json!({"event":"result","result":{"conversation_id":"session-a","status":"SUCCESS","response":"Привет 🌟"}})).unwrap();
+    assert!(matches!(&events[..], [AgentEvent::Completed(_)]));
+}
+#[test]
+fn foreign_session_and_failed_result_cannot_look_successful() {
+    let mut decoder = Decoder::new(Some("expected".into()));
+    assert!(
+        decoder
+            .decode(&json!({"event":"init","conversation_id":"different"}))
+            .is_err()
+    );
+    let mut decoder = Decoder::new(None);
+    let events=decoder.decode(&json!({"event":"result","result":{"conversation_id":"new","status":"ERROR","response":"partial","error":"provider unavailable"}})).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,AgentEvent::Error(s) if s.contains("provider unavailable")))
+    );
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Completed(_))));
+}
+#[test]
+fn tools_and_subagents_do_not_leak_into_assistant_text() {
+    let mut decoder = Decoder::new(Some("root".into()));
+    let events=decoder.decode(&json!({"event":"step_update","step_update":{"conversation_id":"root","step_index":4,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo test"},"output":"test"}}})).unwrap();
+    assert!(
+        matches!(&events[..], [AgentEvent::Update(Update::Tool{status:Some(status),..})] if status=="complete")
+    );
+    assert!(decoder.decode(&json!({"event":"step_update","step_update":{"conversation_id":"child","step_type":"agent_response","text_delta":"child secret"}})).unwrap().is_empty());
+}

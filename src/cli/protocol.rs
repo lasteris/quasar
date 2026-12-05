@@ -1,0 +1,206 @@
+use crate::acp::{AgentEvent, Update};
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub slug: String,
+    pub family: String,
+    pub label: String,
+    pub effort: String,
+}
+#[derive(Debug, Clone)]
+pub struct Catalog(pub Vec<Model>);
+impl Catalog {
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut models = Vec::new();
+        for line in text.lines() {
+            let Some((slug, label)) = line.trim().split_once('\t') else {
+                continue;
+            };
+            if slug.is_empty()
+                || !slug
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+            {
+                continue;
+            }
+            let (family, effort) = slug
+                .rsplit_once('-')
+                .filter(|(_, suffix)| ["low", "medium", "high", "xhigh", "max"].contains(suffix))
+                .unwrap_or((slug, "default"));
+            let label = if effort == "default" {
+                label
+            } else {
+                label
+                    .rsplit_once(" (")
+                    .map(|(name, _)| name)
+                    .unwrap_or(label)
+            };
+            if !models.iter().any(|m: &Model| m.slug == slug) {
+                models.push(Model {
+                    slug: slug.into(),
+                    family: family.into(),
+                    label: label.trim().into(),
+                    effort: effort.into(),
+                });
+            }
+        }
+        ensure!(!models.is_empty(), "agy не вернул список моделей");
+        Ok(Self(models))
+    }
+    pub fn configure(&self, selected: &mut Option<String>, id: &str, value: &str) -> Result<()> {
+        if id == "model" && value == "default" {
+            *selected = None;
+            return Ok(());
+        }
+        let current = selected
+            .as_deref()
+            .and_then(|s| self.0.iter().find(|m| m.slug == s));
+        let found = match id {
+            "model" => self
+                .0
+                .iter()
+                .find(|m| m.family == value && current.is_some_and(|c| c.effort == m.effort))
+                .or_else(|| self.0.iter().find(|m| m.family == value)),
+            "thought_level" => self
+                .0
+                .iter()
+                .find(|m| current.is_some_and(|c| c.family == m.family) && m.effort == value),
+            _ => None,
+        };
+        let found =
+            found.ok_or_else(|| anyhow::anyhow!("Модель или уровень недоступны: {value}"))?;
+        *selected = Some(found.slug.clone());
+        Ok(())
+    }
+    pub fn config(&self, selected: Option<&str>, mode: &str) -> Vec<Value> {
+        let current = selected.and_then(|s| self.0.iter().find(|m| m.slug == s));
+        let mut families = vec![json!({"value":"default", "name":"По умолчанию agy"})];
+        for model in &self.0 {
+            if !families.iter().any(|v| v["value"] == model.family) {
+                families.push(json!({"value":model.family,"name":model.label}));
+            }
+        }
+        let mut config = vec![
+            json!({"id":"model","name":"Модель","type":"select","category":"model","currentValue":current.map(|m| m.family.as_str()).unwrap_or("default"),"options":families}),
+        ];
+        if let Some(current) = current {
+            let options: Vec<_> = self
+                .0
+                .iter()
+                .filter(|m| m.family == current.family)
+                .map(|m| json!({"value":m.effort,"name":m.effort}))
+                .collect();
+            if options.len() > 1 {
+                config.push(json!({"id":"thought_level","name":"Глубина","type":"select","category":"thought_level","currentValue":current.effort,"options":options}));
+            }
+        }
+        config.push(json!({"id":"mode","name":"Подтверждения","category":"mode","type":"select","currentValue":mode,"options":[{"value":"review","name":"Подтверждать действия"},{"value":"policy","name":"По правилам agy"}]}));
+        config
+    }
+}
+
+pub struct Decoder {
+    pub session: Option<String>,
+    text: String,
+    pub finished: bool,
+}
+impl Decoder {
+    pub fn new(session: Option<String>) -> Self {
+        Self {
+            session,
+            text: String::new(),
+            finished: false,
+        }
+    }
+    pub fn accept_session(&mut self, session: &str) -> Result<()> {
+        ensure!(!session.is_empty(), "agy вернул пустой идентификатор чата");
+        if let Some(expected) = &self.session {
+            ensure!(
+                expected == session,
+                "agy открыл другой чат: ожидался {expected}, получен {session}"
+            )
+        } else {
+            self.session = Some(session.into())
+        }
+        Ok(())
+    }
+    pub fn decode(&mut self, value: &Value) -> Result<Vec<AgentEvent>> {
+        let mut events = Vec::new();
+        match value["event"].as_str().unwrap_or("") {
+            "init" => {
+                self.accept_session(value["conversation_id"].as_str().unwrap_or(""))?;
+            }
+            "step_update" => {
+                let step = &value["step_update"];
+                if step["conversation_id"].as_str() != self.session.as_deref() {
+                    return Ok(events);
+                }
+                match step["step_type"].as_str().unwrap_or("") {
+                    "agent_response" => {
+                        if let Some(text) = step["text_delta"].as_str() {
+                            self.text.push_str(text);
+                            events.push(AgentEvent::Update(Update::Text(text.into())));
+                        }
+                    }
+                    "tool" => events.push(AgentEvent::Update(Update::Tool {
+                        id: format!("step-{}", step["step_index"]),
+                        title: Some(
+                            step["tool_name"]
+                                .as_str()
+                                .unwrap_or("Действие агента")
+                                .into(),
+                        ),
+                        status: Some(
+                            if !step["tool_info"]["error"].is_null() {
+                                "failed"
+                            } else if step["state"] == "DONE" {
+                                "complete"
+                            } else {
+                                "in_progress"
+                            }
+                            .into(),
+                        ),
+                        content: step
+                            .get("tool_info")
+                            .or_else(|| step.get("subagent_info"))
+                            .cloned(),
+                    })),
+                    _ => {}
+                }
+            }
+            "result" => {
+                let result = &value["result"];
+                if let Some(id) = result["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+                    self.accept_session(id)?;
+                }
+                if self.finished {
+                    bail!("agy прислал повторное завершение хода")
+                }
+                self.finished = true;
+                let response = result["response"].as_str().unwrap_or("");
+                if let Some(tail) = response.strip_prefix(&self.text).filter(|s| !s.is_empty()) {
+                    events.push(AgentEvent::Update(Update::Text(tail.into())));
+                }
+                match result["status"].as_str().unwrap_or("") {
+                    "SUCCESS" if result["finished_reason"].is_null() => {
+                        events.push(AgentEvent::Completed("end_turn".into()))
+                    }
+                    "CANCELED" | "INTERRUPTED" => {
+                        events.push(AgentEvent::Completed("cancelled".into()))
+                    }
+                    _ => events.push(AgentEvent::Error(
+                        result["error"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("agy не завершил ход успешно")
+                            .into(),
+                    )),
+                }
+            }
+            _ => {}
+        }
+        Ok(events)
+    }
+}

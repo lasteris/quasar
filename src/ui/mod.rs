@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use quasar::{
-    acp::{self, AgentEvent, AgentHandle, LaunchConfig, PermissionRequest, Update},
+    cli::{self, AgentEvent, AgentHandle, LaunchConfig, PermissionRequest, Update},
     model::{Submission, Workspace, valid_name},
     store::{StoreEvent, StoreHandle},
 };
@@ -165,7 +165,7 @@ impl Shell {
             composer_needs_sync: false,
             folder_rx: None,
             send_requested: None,
-            local_agy: acp::find_agy(),
+            local_agy: cli::find_agy(),
         }
     }
 
@@ -298,11 +298,15 @@ impl Shell {
         };
         live.handle = Some(AgentHandle::spawn(LaunchConfig {
             executable: self.local_agy.clone(),
-            arguments: vec!["acp".into()],
+            arguments: vec![],
             cwd: folder.into(),
             folders: chat.folders.iter().map(PathBuf::from).collect(),
             session_id: chat.session_id,
             ssh_host: chat.ssh_host,
+            model: chat.cli_model,
+            mode: chat.cli_mode.unwrap_or_else(|| "review".into()),
+            hook_executable: std::env::current_exe()
+                .unwrap_or_else(|_| PathBuf::from("Quasar.exe")),
         }));
     }
 
@@ -408,9 +412,23 @@ impl Shell {
                 live.pending_session_save = Some((revision, session_id));
             }
             AgentEvent::Config(config) => {
+                if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
+                    chat.cli_model = config
+                        .iter()
+                        .find(|c| c["id"] == "model")
+                        .and_then(|c| c["selectedSlug"].as_str())
+                        .map(str::to_owned);
+                    chat.cli_mode = config
+                        .iter()
+                        .find(|c| c["id"] == "mode")
+                        .and_then(|c| c["currentValue"].as_str())
+                        .map(str::to_owned);
+                }
                 let live = self.agents.entry(id).or_default();
                 live.config = config;
                 live.config_pending = false;
+                live.connecting = false;
+                self.save();
             }
             AgentEvent::ConfigError(error) => {
                 self.agents.entry(id).or_default().config_pending = false;

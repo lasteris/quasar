@@ -12,6 +12,7 @@ storage = ["dep:surrealdb", "dep:tokio"]
 
 [dependencies]
 anyhow = "1"
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -20,8 +21,7 @@ rfd = { version = "0.15", optional = true }
 surrealdb = { version = "4", default-features = false, features = ["kv-surrealkv"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"], optional = true }
 
-[dev-dependencies]
-tempfile = "3"
+
 
 [[bin]]
 name = "quasar"
@@ -38,3 +38,7 @@ strip = "debuginfo"
 
 [build-dependencies]
 embed-resource = "3"
+
+[[bin]]
+name = "quasar-hook"
+path = "src/hook_main.rs"

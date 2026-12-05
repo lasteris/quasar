@@ -4,6 +4,12 @@ mod window_layout;
 use gpui_kit::*;
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--quasar-cli-hook")) {
+        if let Some(path) = std::env::args_os().nth(2) {
+            quasar::cli::hooks::entry(std::path::Path::new(&path));
+        }
+        return;
+    }
     application().with_assets(QuasarAssets).run(|cx| {
         init(cx);
         component::Theme::change(component::ThemeMode::Dark, None, cx);
