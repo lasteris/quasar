@@ -67,3 +67,7 @@
 - Added chat deletion from the visible ellipsis and context menu, with a native GPUI confirmation dialog. Deletion removes the chat, draft and associated messages, cancels queued sends, and chooses a surviving chat without modifying project folders.
 - Active agents are cancelled and retired outside the visible chat map; event queues are drained without blocking the UI, and app shutdown still joins those handles. Late events for deleted chats are ignored.
 - Deletion model and real-database-reopen tests observed RED before implementation, then GREEN. Final validation: 30/30 tests, fmt, Clippy -D warnings and native build passed.
+
+- Startup placement bug: GPUI Bounds::centered fits client bounds to the display work area, then the Windows backend expands that rectangle for the native frame. On scaled/small desktops the title bar could leave the work area; fixed 920x620 minimum could also override a smaller fitted size.
+- Added startup_geometry using logical work-area bounds with room for native decorations and a resize minimum capped by the fitted size; explicitly target the same display used for placement.
+- Three regression tests observed RED for scaled desktops, secondary-display/work-area offsets and small resize limits, then GREEN. Full suite: 33/33; fmt, Clippy -D warnings and native build passed.

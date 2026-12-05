@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod ui;
+mod window_layout;
 use gpui_kit::*;
 
 fn main() {
@@ -19,17 +20,20 @@ fn main() {
         theme.font_size = px(14.);
         theme.focus_ring = false;
         theme.radius = px(8.);
+        let display = cx.primary_display();
+        let work_area = display
+            .as_ref()
+            .map(|display| display.visible_bounds())
+            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(900.))));
+        let (bounds, minimum_size) = window_layout::startup_geometry(work_area);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.), px(840.)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: display.map(|display| display.id()),
             titlebar: Some(TitlebarOptions {
                 title: Some("Quasar".into()),
                 ..Default::default()
             }),
-            window_min_size: Some(size(px(920.), px(620.))),
+            window_min_size: Some(minimum_size),
             ..Default::default()
         };
         if let Err(error) = open_window(options, cx, |window, cx| {
