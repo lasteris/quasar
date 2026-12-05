@@ -1,0 +1,3 @@
+[env]
+# Test threads directly exercise the same embedded engine as the storage worker.
+RUST_MIN_STACK = "20971520"

@@ -1,0 +1,23 @@
+name: Windows
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.1'
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/build.ps1 -Check
+      - run: ./scripts/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Quasar-Windows
+          path: target/debug/quasar.exe

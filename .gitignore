@@ -1,0 +1,7 @@
+/target/
+/target-core/
+/work/
+/.superpowers/
+*.log
+*.pdb
+/data/
