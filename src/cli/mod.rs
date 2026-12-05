@@ -9,7 +9,7 @@ use process::{Line, Process};
 use protocol::{Catalog, Decoder};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
@@ -148,6 +148,7 @@ fn run(
 ) -> Result<()> {
     let remote = config.ssh_host.is_some();
     if !remote {
+        config.executable = crate::acp::local_executable(&config.executable, &config.cwd);
         ensure!(config.cwd.is_dir(), "Рабочая папка недоступна");
         let _ = tx.send(AgentEvent::Executable(
             config.executable.to_string_lossy().into(),
@@ -164,6 +165,7 @@ fn run(
     let mut errors = String::new();
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut deferred = Vec::new();
+    let mut heartbeat = Instant::now();
     loop {
         while let Ok(command) = rx.try_recv() {
             match command {
@@ -199,6 +201,10 @@ fn run(
             );
             break;
         }
+        if remote && heartbeat.elapsed() >= Duration::from_secs(1) {
+            let _ = process.write(&json!({"event":"heartbeat"}));
+            heartbeat = Instant::now();
+        }
         ensure!(
             Instant::now() < deadline,
             "Истекло время загрузки моделей agy"
@@ -206,12 +212,6 @@ fn run(
         thread::sleep(Duration::from_millis(25));
     }
     let catalog = Catalog::parse(&text).with_context(|| errors.clone())?;
-    if let Some(model) = &config.model {
-        ensure!(
-            catalog.0.iter().any(|m| &m.slug == model),
-            "Сохранённая модель больше недоступна: {model}"
-        );
-    }
     if !["review", "policy"].contains(&config.mode.as_str()) {
         config.mode = "review".into();
     }
@@ -237,7 +237,7 @@ fn run(
                         config.mode = value;
                         Ok(())
                     } else {
-                        bail!("Неизвестный режим подтверждений")
+                        Err(anyhow::anyhow!("Неизвестный режим подтверждений"))
                     }
                 } else {
                     catalog.configure(&mut config.model, &id, &value)
@@ -338,12 +338,16 @@ fn turn(
     let mut decoder = Decoder::new(config.session_id.clone());
     let mut ready = false;
     let mut durable = false;
+    let mut root_granted = false;
     let mut pending: HashMap<String, Value> = HashMap::new();
+    let mut mediated: HashSet<(String, u64)> = HashSet::new();
+    let mut terminal = None;
+    let mut terminal_at = None;
     let mut errors = String::new();
     let started = Instant::now();
-    let mut invocation_seen = false;
+    let mut heartbeat = Instant::now();
     loop {
-        let mut hooks = Vec::new();
+        let mut incoming_hooks = Vec::new();
         while let Ok(line) = process.lines.try_recv() {
             match line {
                 Line::Out(line) => {
@@ -354,20 +358,47 @@ fn turn(
                     let value: Value =
                         serde_json::from_str(&line).context("Некорректный JSON от agy")?;
                     if let Some(hook) = value.get("quasar_hook") {
-                        hooks.push((
+                        incoming_hooks.push((
                             hook["id"].as_str().context("Нет ID hook")?.to_owned(),
                             hook["payload"].clone(),
                         ));
                         continue;
                     }
-                    for event in decoder.decode(&value)? {
-                        let _ = tx.send(event);
+                    let step = &value["step_update"];
+                    if config.mode == "review"
+                        && step["step_type"] == "tool"
+                        && step["state"] == "DONE"
+                        && !read_only_tool(step["tool_name"].as_str().unwrap_or(""))
+                    {
+                        let key = (
+                            step["conversation_id"].as_str().unwrap_or("").to_owned(),
+                            step["step_index"].as_u64().unwrap_or(u64::MAX),
+                        );
+                        ensure!(
+                            mediated.contains(&key),
+                            "agy сообщил завершённое действие {} на шаге {} без подтверждённого hook Quasar; ход остановлен",
+                            step["tool_name"],
+                            step["step_index"]
+                        );
                     }
-                    if !ready && let Some(session) = &decoder.session {
+                    for event in decoder.decode(&value)? {
+                        match event {
+                            AgentEvent::Completed(_) | AgentEvent::Error(_) => {
+                                terminal = Some(event);
+                                terminal_at = Some(Instant::now());
+                            }
+                            event => {
+                                let _ = tx.send(event);
+                            }
+                        }
+                    }
+                    // Only the stream's authoritative init may establish the saved root identity.
+                    if value["event"] == "init" && !ready {
+                        let session = decoder.session.clone().context("Нет ID init agy")?;
                         config.session_id = Some(session.clone());
                         ready = true;
                         let _ = tx.send(AgentEvent::Ready {
-                            session_id: session.clone(),
+                            session_id: session,
                             config: config_values(catalog, config.model.as_deref(), &config.mode),
                         });
                     }
@@ -391,77 +422,47 @@ fn turn(
         }
         if let Some(mailbox) = &mut mailbox {
             mailbox.heartbeat()?;
-            hooks.extend(mailbox.requests()?);
+            incoming_hooks.extend(mailbox.requests()?);
         }
-        for (id, payload) in hooks {
-            if payload["hookEventName"] == "PreInvocation" {
-                // Only the root ID changes the Quasar chat; subagents inherit the saved root gate.
-                let session = payload["conversationId"]
-                    .as_str()
-                    .context("Нет ID сессии hook")?;
-                if decoder.session.is_none() {
-                    decoder.accept_session(session)?;
-                }
-                if !ready {
-                    config.session_id = decoder.session.clone();
-                    ready = true;
-                    let _ = tx.send(AgentEvent::Ready {
-                        session_id: decoder.session.clone().unwrap(),
-                        config: config_values(catalog, config.model.as_deref(), &config.mode),
-                    });
-                }
-                invocation_seen = true;
-                if durable {
-                    reply(&mut process, &mut mailbox, &id, &json!({}))?;
-                } else {
+        for (id, payload) in incoming_hooks {
+            match payload["hookEventName"].as_str() {
+                Some("PreInvocation") => {
                     pending.insert(id, payload);
                 }
-            } else if payload["hookEventName"] == "PreToolUse" {
-                if !durable {
+                Some("PreToolUse") => {
+                    if !root_granted || !durable {
+                        reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
+                        bail!("hook действия получен до подтверждения корневой сессии");
+                    }
+                    let tool = &payload["toolCall"];
+                    let name = tool["name"].as_str().unwrap_or("Действие агента");
+                    if config.mode == "policy" || read_only_tool(name) {
+                        reply(
+                            &mut process,
+                            &mut mailbox,
+                            &id,
+                            &json!({"decision":"allow"}),
+                        )?;
+                        record_mediated(&mut mediated, &payload);
+                    } else {
+                        let _ = tx.send(AgentEvent::Permission(PermissionRequest {
+                            id: json!(id), tool: json!({"title":name,"rawInput":tool["args"]}),
+                            options: vec![json!({"optionId":"allow_once","name":"Разрешить один раз","kind":"allow_once"}),json!({"optionId":"reject_once","name":"Отклонить","kind":"reject_once"})],
+                        }));
+                        pending.insert(id, payload);
+                    }
+                }
+                _ => {
                     reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
-                    continue;
                 }
-                let tool = &payload["toolCall"];
-                let name = tool["name"].as_str().unwrap_or("Действие агента");
-                if config.mode == "policy"
-                    || [
-                        "read_file",
-                        "view_file",
-                        "list_dir",
-                        "find_by_name",
-                        "grep_search",
-                    ]
-                    .contains(&name)
-                {
-                    reply(
-                        &mut process,
-                        &mut mailbox,
-                        &id,
-                        &json!({"decision":"allow"}),
-                    )?;
-                } else {
-                    let _=tx.send(AgentEvent::Permission(PermissionRequest{id:json!(id),tool:json!({"title":name,"rawInput":tool["args"],"content":[{"type":"content","content":{"type":"text","text":serde_json::to_string_pretty(&tool["args"])?}}]}),options:vec![json!({"optionId":"allow_once","name":"Разрешить один раз","kind":"allow_once"}),json!({"optionId":"reject_once","name":"Отклонить","kind":"reject_once"})]}));
-                    pending.insert(id, payload);
-                }
-            } else {
-                reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
             }
         }
         while let Ok(command) = rx.try_recv() {
             match command {
                 AgentCommand::SessionPersisted(session)
-                    if decoder.session.as_deref() == Some(&session) =>
+                    if ready && decoder.session.as_deref() == Some(&session) =>
                 {
                     durable = true;
-                    let ids: Vec<_> = pending
-                        .iter()
-                        .filter(|(_, p)| p["hookEventName"] == "PreInvocation")
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    for id in ids {
-                        pending.remove(&id);
-                        reply(&mut process, &mut mailbox, &id, &json!({}))?;
-                    }
                 }
                 AgentCommand::Permission(id, option) => {
                     if let Some(id) = id.as_str()
@@ -469,7 +470,7 @@ fn turn(
                             .get(id)
                             .is_some_and(|p| p["hookEventName"] == "PreToolUse")
                     {
-                        pending.remove(id);
+                        let payload = pending.remove(id).unwrap();
                         let decision = if option.as_deref() == Some("allow_once") {
                             "auto_approve"
                         } else {
@@ -481,6 +482,7 @@ fn turn(
                             id,
                             &json!({"decision":decision,"reason":"Решение пользователя Quasar"}),
                         )?;
+                        record_mediated(&mut mediated, &payload);
                     }
                 }
                 AgentCommand::Cancel | AgentCommand::Shutdown => {
@@ -512,21 +514,87 @@ fn turn(
                 _ => {}
             }
         }
+        if ready && durable {
+            // Release the root first. Only afterwards may hooks from its child agents proceed.
+            let root: Vec<_> = pending
+                .iter()
+                .filter(|(_, p)| {
+                    p["hookEventName"] == "PreInvocation"
+                        && p["conversationId"].as_str() == decoder.session.as_deref()
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in root {
+                pending.remove(&id);
+                reply(&mut process, &mut mailbox, &id, &json!({}))?;
+                root_granted = true;
+            }
+            let children: Vec<_> = pending
+                .iter()
+                .filter(|(_, p)| p["hookEventName"] == "PreInvocation")
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in children {
+                let payload = pending.remove(&id).unwrap();
+                if !root_granted {
+                    reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
+                    bail!("hook относится к другой корневой сессии agy");
+                }
+                reply(&mut process, &mut mailbox, &id, &json!({}))?;
+            }
+        }
+        if remote && heartbeat.elapsed() >= Duration::from_secs(1) {
+            let _ = process.write(&json!({"event":"heartbeat"}));
+            heartbeat = Instant::now();
+        }
         if process.drained() {
             let status = process.child.wait()?;
-            ensure!(
-                decoder.finished,
-                "agy завершился без результата ({}): {}",
-                status,
+            let terminal = terminal.context(format!(
+                "agy завершился без результата ({status}): {}",
                 errors.trim()
-            );
+            ))?;
+            if matches!(&terminal, AgentEvent::Completed(reason) if reason != "cancelled") {
+                ensure!(
+                    status.success(),
+                    "agy завершился с ошибкой после результата: {status}: {errors}"
+                );
+                ensure!(
+                    root_granted && durable,
+                    "agy завершил ход без подтверждённого корневого hook Quasar"
+                );
+            }
+            // Publishing completion makes the UI writable, so do it only after transport teardown.
+            let _ = tx.send(terminal);
             break;
         }
         ensure!(
-            invocation_seen || decoder.finished || started.elapsed() < Duration::from_secs(90),
+            terminal_at.is_none_or(|at| at.elapsed() < Duration::from_secs(8)),
+            "agy не завершил процесс после результата"
+        );
+        ensure!(
+            root_granted || decoder.finished || started.elapsed() < Duration::from_secs(90),
             "agy не подключил hook Quasar за 90 секунд: {errors}"
         );
         thread::sleep(Duration::from_millis(25));
     }
     Ok(false)
+}
+
+fn read_only_tool(name: &str) -> bool {
+    [
+        "read_file",
+        "view_file",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+    ]
+    .contains(&name)
+}
+fn record_mediated(steps: &mut HashSet<(String, u64)>, payload: &Value) {
+    if let (Some(session), Some(step)) = (
+        payload["conversationId"].as_str(),
+        payload["stepIdx"].as_u64(),
+    ) {
+        steps.insert((session.into(), step));
+    }
 }

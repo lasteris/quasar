@@ -42,4 +42,17 @@ class RelayTests(unittest.TestCase):
     if p.poll() is None:p.kill();p.wait()
     p.stdout.close();p.stderr.close()
     if not p.stdin.closed:p.stdin.close()
+ def test_open_pipe_without_client_heartbeat_expires(self):
+  with tempfile.TemporaryDirectory() as folder:
+   p,q=self.launch(folder,'cancel')
+   try:
+    while True:
+     v=q.get(timeout=8)
+     if 'quasar_hook' in v:
+      p.stdin.write(json.dumps({'event':'hook_reply','id':v['quasar_hook']['id'],'response':{}})+'\n');p.stdin.flush()
+     if v.get('step_update',{}).get('text_delta')=='partial':break
+    self.assertEqual(p.wait(timeout=18),0)
+   finally:
+    if p.poll() is None:p.kill();p.wait()
+    p.stdout.close();p.stderr.close();p.stdin.close()
 if __name__=='__main__':unittest.main()

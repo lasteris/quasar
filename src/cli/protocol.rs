@@ -82,8 +82,13 @@ impl Catalog {
                 families.push(json!({"value":model.family,"name":model.label}));
             }
         }
+        if current.is_none()
+            && let Some(saved) = selected
+        {
+            families.push(json!({"value":saved,"name":format!("Недоступна: {saved}")}));
+        }
         let mut config = vec![
-            json!({"id":"model","name":"Модель","type":"select","category":"model","currentValue":current.map(|m| m.family.as_str()).unwrap_or("default"),"options":families}),
+            json!({"id":"model","name":"Модель","type":"select","category":"model","currentValue":current.map(|m| m.family.as_str()).or(selected).unwrap_or("default"),"options":families}),
         ];
         if let Some(current) = current {
             let options: Vec<_> = self

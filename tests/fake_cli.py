@@ -1,4 +1,4 @@
-import sys,json,subprocess,pathlib,time
+import sys,json,subprocess,pathlib,time,threading
 sys.stdin.reconfigure(encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8")
 args=sys.argv[1:]
@@ -16,23 +16,34 @@ if '--settings' in args:
 message=json.loads(sys.stdin.readline())['message']['content']
 sid=option('--conversation','cli-session')
 if message=='mismatch': sid='wrong-session'
-emit({'event':'init','conversation_id':sid})
+if message!='hook-first': emit({'event':'init','conversation_id':sid})
 bridge=pathlib.Path(args[args.index('--add-dir')+1])
 hooks=json.loads((bridge/'.agents/hooks.json').read_text())['quasar-interface']
 def hook(event,extra=None):
  handlers=hooks[event]
  command=handlers[0]['command'] if event=='PreInvocation' else handlers[0]['hooks'][0]['command']
- payload={'hookEventName':event,'conversationId':sid}
+ payload={'hookEventName':event,'conversationId':('wrong-hook-id' if message=='wrong-hook' else sid),'stepIdx':4}
  payload.update(extra or {})
  proc=subprocess.run(command,input=json.dumps(payload),text=True,capture_output=True,shell=True,timeout=10)
  if proc.returncode: raise RuntimeError(proc.stderr)
  return json.loads(proc.stdout)
-if hook('PreInvocation').get('terminationBehavior')=='terminate':
+gate={}
+if message=='hook-first':
+ result={}
+ def early(): result['gate']=hook('PreInvocation')
+ worker=threading.Thread(target=early);worker.start();time.sleep(.25)
+ pathlib.Path('init-emitted').write_text('yes')
+ emit({'event':'init','conversation_id':sid});worker.join()
+ gate=result['gate']
+elif message!='missing-hook': gate=hook('PreInvocation')
+if gate.get('terminationBehavior')=='terminate':
  emit({'event':'result','result':{'conversation_id':sid,'status':'ERROR','error':'session not saved'}})
  sys.exit(1)
 if message=='permission':
+ emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'tool','step_index':4,'state':'ACTIVE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':'echo test'}}}})
  decision=hook('PreToolUse',{'toolCall':{'id':'one','name':'run_command','args':{'CommandLine':'echo test'}}})
  answer=decision.get('decision','missing')
+ emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'tool','step_index':4,'state':'DONE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':'echo test'},'output':answer}}})
 elif message=='cancel':
  print(json.dumps({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'agent_response','text_delta':'partial'}}),flush=True)
  time.sleep(120)
@@ -40,6 +51,11 @@ elif message=='cancel':
 elif message=='disconnect':
  print('broken cli',file=sys.stderr,flush=True)
  sys.exit(3)
+elif message=='unmediated-tool':
+ emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'tool','step_index':4,'tool_name':'run_command','state':'DONE','tool_info':{'parameters':{'CommandLine':'echo test'},'output':'test'}}})
+ answer='unsafe success'
 else: answer='Привет '+option('--model','default')+' '+sid
 emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'agent_response','text_delta':answer}})
 emit({'event':'result','result':{'conversation_id':sid,'status':'SUCCESS','response':answer}})
+
+if message=='slow-exit':time.sleep(.6)

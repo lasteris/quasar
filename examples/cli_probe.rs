@@ -25,7 +25,12 @@ fn main() {
                 println!("catalog/config ready: {} controls", config.len());
                 if !configured {
                     configured = true;
-                    agent.configure("model".into(), "gemini-4-hydrogen".into());
+                    agent.configure(
+                        "model".into(),
+                        args.get(4)
+                            .cloned()
+                            .unwrap_or_else(|| "gemini-4-hydrogen".into()),
+                    );
                 } else if !sent {
                     sent = true;
                     agent.prompt("Run exactly the command echo QUASAR_BRIDGE_OK once, then report its output. Do not write files or execute any other command.".into()).unwrap();

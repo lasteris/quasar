@@ -130,8 +130,13 @@ def main():
         seen = set()
         ended = 0
         cancelled = False
+        last_client = time.monotonic()
         try:
             while True:
+                if time.monotonic()-last_client > 12:
+                    cancelled = True
+                    print('Quasar: client heartbeat expired',file=sys.stderr,flush=True)
+                    break
                 os.utime(directory/'alive',None)
                 for path in directory.glob('*.request'):
                     request_id = path.stem
@@ -145,6 +150,7 @@ def main():
                     kind, value = incoming.get(timeout=.025)
                 except queue.Empty:
                     continue
+                if kind == 'control': last_client = time.monotonic()
                 if kind in ('eof','control_error') or (kind=='control' and value.get('event')=='cancel'):
                     cancelled = True
                     break
@@ -152,7 +158,9 @@ def main():
                 elif kind == 'err': print(value,file=sys.stderr,flush=True)
                 elif kind == 'stream_end':
                     ended += 1
-                    if ended == 2: break
+                    if ended == 2:
+                        process.wait(timeout=2)
+                        break
                 elif kind == 'control' and value.get('event')=='hook_reply':
                     request_id=value.get('id')
                     if request_id not in pending: continue

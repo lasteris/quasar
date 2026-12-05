@@ -206,7 +206,7 @@ pub fn find_agy() -> PathBuf {
     PathBuf::from(if cfg!(windows) { "agy.exe" } else { "agy" })
 }
 
-fn local_executable(program: &Path, cwd: &Path) -> PathBuf {
+pub(crate) fn local_executable(program: &Path, cwd: &Path) -> PathBuf {
     if program.is_absolute() {
         return program.into();
     }
