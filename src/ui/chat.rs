@@ -464,6 +464,9 @@ impl Shell {
                 })
                 .disabled(busy || connecting || config_pending)
                 .dropdown_menu(move |mut menu, _, _| {
+                    if menu_category == "mode" {
+                        menu = menu.check_side(component::Side::Right);
+                    }
                     for choice in &choices {
                         let Some(value) = choice["value"].as_str().map(str::to_owned) else {
                             continue;
