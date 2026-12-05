@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use quasar::{
     acp::{self, AgentEvent, AgentHandle, LaunchConfig, PermissionRequest, Update},
-    model::{Workspace, valid_name},
+    model::{Submission, Workspace, valid_name},
     store::{StoreEvent, StoreHandle},
 };
 use serde_json::Value;
@@ -57,7 +57,10 @@ struct LiveChat {
     answer_id: Option<String>,
     permissions: Vec<PermissionRequest>,
     config: Vec<Value>,
+    connecting: bool,
+    config_pending: bool,
     tools: HashMap<String, String>,
+    pending_session_save: Option<(u64, String)>,
 }
 struct PendingTurn {
     revision: u64,
@@ -82,9 +85,8 @@ pub struct Shell {
     pending: Vec<PendingTurn>,
     scroller: Entity<MessageScrollerState>,
     composer_needs_sync: bool,
-    config_menu: Option<String>,
     folder_rx: Option<(EntityId, mpsc::Receiver<Option<Vec<PathBuf>>>)>,
-    send_requested: bool,
+    send_requested: Option<Submission>,
 }
 
 impl Shell {
@@ -100,7 +102,17 @@ impl Shell {
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&composer, |this, input, event, cx| {
             match event {
-                InputEvent::PressEnter { shift: false, .. } => this.send_requested = true,
+                InputEvent::PressEnter { shift: false, .. } => {
+                    let available = this.workspace.selected_chat.as_ref().is_some_and(|id| {
+                        this.agents
+                            .get(id)
+                            .is_none_or(|a| !a.busy && !a.config_pending)
+                    });
+                    if available && this.send_requested.is_none() {
+                        this.send_requested =
+                            Submission::capture(&this.workspace, &input.read(cx).value());
+                    }
+                }
                 InputEvent::Change => {
                     if let Some(id) = &this.workspace.selected_chat
                         && let Some(chat) = this.workspace.chats.iter_mut().find(|c| &c.id == id)
@@ -146,9 +158,8 @@ impl Shell {
             pending: Vec::new(),
             scroller,
             composer_needs_sync: false,
-            config_menu: None,
             folder_rx: None,
-            send_requested: false,
+            send_requested: None,
         }
     }
 
@@ -162,7 +173,7 @@ impl Shell {
 
     fn select_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.selected_chat = Some(id.into());
-        self.config_menu = None;
+        self.connect_chat(id);
         let draft = self
             .workspace
             .chats
@@ -208,92 +219,101 @@ impl Shell {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.loaded {
+        if let Some(request) = Submission::capture(&self.workspace, &self.composer.read(cx).value())
+        {
+            self.submit_captured(request, window, cx);
+        }
+    }
+
+    fn submit_captured(
+        &mut self,
+        request: Submission,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loaded
+            || self
+                .agents
+                .get(&request.chat_id)
+                .is_some_and(|a| a.busy || a.config_pending)
+        {
             return;
         }
-        let Some(id) = self.workspace.selected_chat.clone() else {
+        let id = request.chat_id.clone();
+        match self.workspace.begin_submission(&request) {
+            Ok(answer_id) => {
+                let selected = self.workspace.selected_chat.as_ref() == Some(&id);
+                if selected && self.composer.read(cx).value().trim() == request.text {
+                    self.composer
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                }
+                let live = self.agents.entry(id.clone()).or_default();
+                live.busy = true;
+                live.answer_id = Some(answer_id);
+                live.permissions.clear();
+                live.tools.clear();
+                let revision = self.save();
+                self.pending.push(PendingTurn {
+                    revision,
+                    chat: id,
+                    prompt: request.text,
+                });
+                if selected {
+                    self.scroller.update(cx, |state, cx| {
+                        state.append(2, cx);
+                        state.scroll_to_end(cx);
+                    });
+                }
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn connect_chat(&mut self, id: &str) {
+        if self.agents.get(id).is_some_and(|a| a.handle.is_some()) {
+            return;
+        }
+        let Some(chat) = self.workspace.chats.iter().find(|c| c.id == id).cloned() else {
             return;
         };
-        if self.agents.get(&id).is_some_and(|a| a.busy) {
+        let Some(folder) = chat.folders.first() else {
+            self.error = Some("В чате не задана рабочая папка".into());
             return;
-        }
-        let prompt = self.composer.read(cx).value().trim().to_owned();
-        if prompt.is_empty() {
-            return;
-        }
-        let user = self
-            .workspace
-            .append_message(&id, "user", &prompt, "complete");
-        let answer = self
-            .workspace
-            .append_message(&id, "assistant", "", "pending");
-        if let (Ok(_), Ok(answer_id)) = (user, answer) {
-            if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
-                if chat.title == "Новый чат" {
-                    chat.title = prompt
-                        .lines()
-                        .next()
-                        .unwrap_or("Чат")
-                        .chars()
-                        .take(70)
-                        .collect();
-                }
-                chat.draft.clear();
-            }
-            self.composer
-                .update(cx, |state, cx| state.set_value("", window, cx));
-            let live = self.agents.entry(id.clone()).or_default();
-            live.busy = true;
-            live.answer_id = Some(answer_id);
-            live.permissions.clear();
-            live.tools.clear();
-            let revision = self.save();
-            self.pending.push(PendingTurn {
-                revision,
-                chat: id,
-                prompt,
-            });
-            self.scroller.update(cx, |state, cx| {
-                state.append(2, cx);
-                state.scroll_to_end(cx);
-            });
+        };
+        let live = self.agents.entry(id.into()).or_default();
+        live.connecting = true;
+        live.config_pending = false;
+        live.config.clear();
+        live.handle = Some(AgentHandle::spawn(LaunchConfig {
+            executable: acp::find_agy(),
+            arguments: vec!["acp".into()],
+            cwd: folder.into(),
+            folders: chat.folders.iter().map(PathBuf::from).collect(),
+            session_id: chat.session_id,
+            ssh_host: chat.ssh_host,
+        }));
+    }
+
+    fn change_config(&mut self, chat: &str, config: String, value: String, cx: &mut Context<Self>) {
+        if let Some(live) = self.agents.get_mut(chat)
+            && !live.busy
+            && !live.connecting
+            && !live.config_pending
+            && let Some(handle) = &live.handle
+        {
+            live.config_pending = true;
+            handle.configure(config, value);
         }
         cx.notify();
     }
 
     fn dispatch(&mut self, turn: PendingTurn) {
-        let Some(chat) = self
-            .workspace
-            .chats
-            .iter()
-            .find(|c| c.id == turn.chat)
-            .cloned()
-        else {
-            return;
-        };
-        let live = self.agents.entry(turn.chat.clone()).or_default();
-        if !live.busy {
+        if !self.agents.get(&turn.chat).is_some_and(|a| a.busy) {
             return;
         }
-        if live.handle.is_none() {
-            let Some(folder) = chat.folders.first() else {
-                self.finish(
-                    &turn.chat,
-                    Some("В чате не задана рабочая папка".into()),
-                    "error",
-                );
-                return;
-            };
-            live.handle = Some(AgentHandle::spawn(LaunchConfig {
-                executable: acp::find_agy(),
-                arguments: vec!["acp".into()],
-                cwd: folder.into(),
-                folders: chat.folders.iter().map(PathBuf::from).collect(),
-                session_id: chat.session_id,
-                ssh_host: chat.ssh_host,
-            }));
-        }
-        if let Some(handle) = &live.handle
+        self.connect_chat(&turn.chat);
+        if let Some(handle) = self.agents.get(&turn.chat).and_then(|a| a.handle.as_ref())
             && let Err(error) = handle.prompt(turn.prompt)
         {
             self.finish(&turn.chat, Some(error.to_string()), "error");
@@ -358,6 +378,132 @@ impl Shell {
         cx.notify();
     }
 
+    fn apply_agent_event(&mut self, id: String, event: AgentEvent) {
+        match event {
+            AgentEvent::Ready { session_id, config } => {
+                if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
+                    chat.session_id = Some(session_id.clone());
+                }
+                let revision = self.save();
+                let live = self.agents.entry(id).or_default();
+                live.config = config;
+                live.connecting = false;
+                live.pending_session_save = Some((revision, session_id));
+            }
+            AgentEvent::Config(config) => {
+                let live = self.agents.entry(id).or_default();
+                live.config = config;
+                live.config_pending = false;
+            }
+            AgentEvent::ConfigError(error) => {
+                self.agents.entry(id).or_default().config_pending = false;
+                self.error = Some(format!("Настройка agy не изменена: {error}"))
+            }
+            AgentEvent::Permission(permission) => self
+                .agents
+                .entry(id)
+                .or_default()
+                .permissions
+                .push(permission),
+            AgentEvent::Update(update) => {
+                match update {
+                    Update::Text(text) => {
+                        if let Some(answer) =
+                            self.agents.get(&id).and_then(|a| a.answer_id.as_ref())
+                            && let Some(message) =
+                                self.workspace.messages.iter_mut().find(|m| &m.id == answer)
+                        {
+                            message.text.push_str(&text);
+                            message.status = "streaming".into();
+                        }
+                    }
+                    Update::Title(title) => self.workspace.update_chat_title(&id, &title),
+                    Update::Tool {
+                        id: tool_id,
+                        title,
+                        status,
+                        content,
+                    } => {
+                        let existing = self
+                            .agents
+                            .get(&id)
+                            .and_then(|a| a.tools.get(&tool_id))
+                            .cloned();
+                        let message_id = existing.or_else(|| {
+                            self.workspace
+                                .append_message(
+                                    &id,
+                                    "tool",
+                                    title.as_deref().unwrap_or("Действие агента"),
+                                    "pending",
+                                )
+                                .ok()
+                        });
+                        if let Some(message_id) = message_id {
+                            self.agents
+                                .entry(id.clone())
+                                .or_default()
+                                .tools
+                                .insert(tool_id, message_id.clone());
+                            if let Some(message) = self
+                                .workspace
+                                .messages
+                                .iter_mut()
+                                .find(|m| m.id == message_id)
+                            {
+                                if let Some(title) = title {
+                                    message.text = title;
+                                }
+                                if let Some(status) = status {
+                                    message.status = status;
+                                }
+                                if let Some(content) = content {
+                                    message.text.push_str(&format!(
+                                        "\n\n```json\n{}\n```",
+                                        serde_json::to_string_pretty(&content).unwrap_or_default()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                self.dirty = true;
+            }
+            AgentEvent::Completed(reason) => self.finish(
+                &id,
+                None,
+                if reason == "cancelled" {
+                    "interrupted"
+                } else {
+                    "complete"
+                },
+            ),
+            AgentEvent::Error(error) => {
+                if self.agents.get(&id).is_some_and(|a| a.busy) {
+                    self.finish(&id, Some(error), "error");
+                } else {
+                    self.error = Some(error);
+                }
+            }
+            AgentEvent::Closed => {
+                if self.agents.get(&id).is_some_and(|a| a.busy) {
+                    self.finish(
+                        &id,
+                        Some("Соединение с агентом закрыто. Сообщения сохранены.".into()),
+                        "interrupted",
+                    );
+                }
+                if let Some(live) = self.agents.get_mut(&id) {
+                    live.handle = None;
+                    live.connecting = false;
+                    live.config_pending = false;
+                    live.pending_session_save = None;
+                    live.permissions.clear();
+                }
+            }
+        }
+    }
+
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         while let Ok(event) = self.store.events.try_recv() {
@@ -367,6 +513,8 @@ impl Shell {
                     workspace.recover_interrupted();
                     self.workspace = workspace;
                     self.loaded = true;
+                    self.storage_failed = false;
+                    self.error = None;
                     self.composer_needs_sync = true;
                     self.dirty = true;
                 }
@@ -379,6 +527,16 @@ impl Shell {
                         .is_some_and(|e| e.starts_with("Хранилище:"))
                     {
                         self.error = None;
+                    }
+                    for live in self.agents.values_mut() {
+                        if let Some((required, sid)) = &live.pending_session_save
+                            && *required <= revision
+                        {
+                            if let Some(handle) = &live.handle {
+                                handle.session_persisted(sid.clone());
+                            }
+                            live.pending_session_save = None;
+                        }
                     }
                     let mut ready = Vec::new();
                     self.pending.retain_mut(|turn| {
@@ -402,6 +560,23 @@ impl Shell {
                     self.storage_failed = true;
                     self.dirty = true;
                     self.last_save = Instant::now();
+                    let unsaved_sessions: Vec<_> = self
+                        .agents
+                        .iter()
+                        .filter(|(_, live)| live.busy && live.pending_session_save.is_some())
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    for id in unsaved_sessions {
+                        if let Some(live) = self.agents.get_mut(&id) {
+                            live.handle = None;
+                            live.pending_session_save = None;
+                        }
+                        self.finish(
+                            &id,
+                            Some("Запрос не отправлен: не удалось сохранить сессию agy.".into()),
+                            "error",
+                        );
+                    }
                     for pending in self.pending.drain(..) {
                         if let Some(live) = self.agents.get_mut(&pending.chat) {
                             live.busy = false;
@@ -427,126 +602,7 @@ impl Shell {
         }
         for (id, event) in events {
             changed = true;
-            match event {
-                AgentEvent::Ready { session_id, config } => {
-                    if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
-                        chat.session_id = Some(session_id);
-                    }
-                    self.agents.entry(id).or_default().config = config;
-                    self.save();
-                }
-                AgentEvent::Config(config) => self.agents.entry(id).or_default().config = config,
-                AgentEvent::ConfigError(error) => {
-                    self.error = Some(format!("Настройка agy не изменена: {error}"))
-                }
-                AgentEvent::Permission(permission) => self
-                    .agents
-                    .entry(id)
-                    .or_default()
-                    .permissions
-                    .push(permission),
-                AgentEvent::Update(update) => {
-                    match update {
-                        Update::Text(text) => {
-                            if let Some(answer) =
-                                self.agents.get(&id).and_then(|a| a.answer_id.as_ref())
-                                && let Some(message) =
-                                    self.workspace.messages.iter_mut().find(|m| &m.id == answer)
-                            {
-                                message.text.push_str(&text);
-                                message.status = "streaming".into();
-                            }
-                        }
-                        Update::Title(title) => {
-                            if let Ok(title) = valid_name(&title)
-                                && let Some(chat) =
-                                    self.workspace.chats.iter_mut().find(|c| c.id == id)
-                            {
-                                chat.title = title;
-                            }
-                        }
-                        Update::Tool {
-                            id: tool_id,
-                            title,
-                            status,
-                            content,
-                        } => {
-                            let existing = self
-                                .agents
-                                .get(&id)
-                                .and_then(|a| a.tools.get(&tool_id))
-                                .cloned();
-                            let message_id = existing.or_else(|| {
-                                self.workspace
-                                    .append_message(
-                                        &id,
-                                        "tool",
-                                        title.as_deref().unwrap_or("Действие агента"),
-                                        "pending",
-                                    )
-                                    .ok()
-                            });
-                            if let Some(message_id) = message_id {
-                                self.agents
-                                    .entry(id.clone())
-                                    .or_default()
-                                    .tools
-                                    .insert(tool_id, message_id.clone());
-                                if let Some(message) = self
-                                    .workspace
-                                    .messages
-                                    .iter_mut()
-                                    .find(|m| m.id == message_id)
-                                {
-                                    if let Some(title) = title {
-                                        message.text = title;
-                                    }
-                                    if let Some(status) = status {
-                                        message.status = status;
-                                    }
-                                    if let Some(content) = content {
-                                        message.text.push_str(&format!(
-                                            "\n\n```json\n{}\n```",
-                                            serde_json::to_string_pretty(&content)
-                                                .unwrap_or_default()
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    self.dirty = true;
-                }
-                AgentEvent::Completed(reason) => self.finish(
-                    &id,
-                    None,
-                    if reason == "cancelled" {
-                        "interrupted"
-                    } else {
-                        "complete"
-                    },
-                ),
-                AgentEvent::Error(error) => {
-                    if self.agents.get(&id).is_some_and(|a| a.busy) {
-                        self.finish(&id, Some(error), "error");
-                    } else {
-                        self.error = Some(error);
-                    }
-                }
-                AgentEvent::Closed => {
-                    if self.agents.get(&id).is_some_and(|a| a.busy) {
-                        self.finish(
-                            &id,
-                            Some("Соединение с агентом закрыто. Сообщения сохранены.".into()),
-                            "interrupted",
-                        );
-                    }
-                    if let Some(live) = self.agents.get_mut(&id) {
-                        live.handle = None;
-                        live.permissions.clear();
-                    }
-                }
-            }
+            self.apply_agent_event(id, event);
         }
         if let Some((editor_id, rx)) = &self.folder_rx
             && let Ok(paths) = rx.try_recv()
@@ -574,9 +630,8 @@ impl Shell {
                 self.select_chat(&id, window, cx);
             }
         }
-        if self.send_requested {
-            self.send_requested = false;
-            self.submit(window, cx);
+        if let Some(request) = self.send_requested.take() {
+            self.submit_captured(request, window, cx);
         }
         if self.loaded
             && self.dirty
@@ -608,6 +663,21 @@ impl Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
+        for live in self.agents.values() {
+            if let Some(handle) = &live.handle {
+                handle.request_shutdown();
+            }
+        }
+        let mut final_events = Vec::new();
+        for (id, live) in &mut self.agents {
+            if let Some(handle) = &mut live.handle {
+                handle.shutdown();
+                final_events.extend(handle.events.try_iter().map(|event| (id.clone(), event)));
+            }
+        }
+        for (id, event) in final_events {
+            self.apply_agent_event(id, event);
+        }
         self.agents.clear();
         self.workspace.recover_interrupted();
         if self.loaded {

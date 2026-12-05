@@ -20,6 +20,7 @@ Codex sidebar reference. The application is named Quasar. Repository:
   surface permission requests, stop an active turn, and resume the same session.
 - Save user messages before sending and partial replies before marking a turn finished.
 - Show clear errors for unavailable agy, authentication, invalid folders, and lost connections.
+- Show native model, thought-level and permission-mode dropdowns inside the composer before the first prompt; apply only confirmed agent configuration.
 - Use actual agy model/session configuration; do not impersonate another ACP client.
 - UI must remain responsive during agent operations and database writes.
 

@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 use surrealdb::{
     Surreal,
@@ -185,11 +186,19 @@ impl StoreHandle {
             .name("quasar-storage".into())
             .stack_size(DATABASE_STACK)
             .spawn(move || {
-                let mut store = match Store::open(&path) {
-                    Ok(store) => store,
-                    Err(error) => {
-                        let _ = tx.send(StoreEvent::Error(format!("{error:#}")));
-                        return;
+                let mut store = loop {
+                    match Store::open(&path) {
+                        Ok(store) => break store,
+                        Err(error) => {
+                            let _ = tx.send(StoreEvent::Error(format!(
+                                "{error:#}. Повторное открытие через 5 секунд."
+                            )));
+                            match rx.recv_timeout(Duration::from_secs(5)) {
+                                Ok(StoreCommand::Shutdown)
+                                | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                                _ => continue,
+                            }
+                        }
                     }
                 };
                 let _ = tx.send(StoreEvent::Loaded(store.last.clone()));

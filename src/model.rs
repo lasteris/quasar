@@ -34,6 +34,8 @@ pub struct Chat {
     pub id: String,
     pub project_id: String,
     pub title: String,
+    #[serde(default)]
+    pub title_is_custom: Option<bool>,
     pub session_id: Option<String>,
     pub draft: String,
     pub created_at: i64,
@@ -61,7 +63,67 @@ pub struct Workspace {
     pub selected_chat: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct Submission {
+    pub chat_id: String,
+    pub text: String,
+}
+impl Submission {
+    pub fn capture(workspace: &Workspace, text: &str) -> Option<Self> {
+        let chat_id = workspace.selected_chat.as_ref()?;
+        if text.trim().is_empty() || !workspace.chats.iter().any(|c| &c.id == chat_id) {
+            return None;
+        }
+        Some(Self {
+            chat_id: chat_id.clone(),
+            text: text.trim().into(),
+        })
+    }
+}
+
 impl Workspace {
+    pub fn begin_submission(&mut self, submission: &Submission) -> Result<String> {
+        ensure!(!submission.text.trim().is_empty(), "Введите сообщение");
+        let chat = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == submission.chat_id)
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
+        if chat.title == "Новый чат" && chat.title_is_custom != Some(true) {
+            chat.title = submission
+                .text
+                .lines()
+                .next()
+                .unwrap_or("Чат")
+                .chars()
+                .take(70)
+                .collect();
+        }
+        if chat.draft.trim() == submission.text {
+            chat.draft.clear();
+        }
+        self.append_message(&submission.chat_id, "user", &submission.text, "complete")?;
+        self.append_message(&submission.chat_id, "assistant", "", "pending")
+    }
+    pub fn rename_chat(&mut self, id: &str, title: &str) -> Result<()> {
+        let title = valid_name(title)?;
+        let chat = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
+        chat.title = title;
+        chat.title_is_custom = Some(true);
+        Ok(())
+    }
+    pub fn update_chat_title(&mut self, id: &str, title: &str) {
+        if let Ok(title) = valid_name(title)
+            && let Some(chat) = self.chats.iter_mut().find(|c| c.id == id)
+            && chat.title_is_custom != Some(true)
+        {
+            chat.title = title;
+        }
+    }
     pub fn add_group(&mut self, name: &str) -> Result<String> {
         let name = valid_name(name)?;
         let id = Uuid::new_v4().to_string();
@@ -147,6 +209,7 @@ impl Workspace {
             id: id.clone(),
             project_id: project_id.into(),
             title: "Новый чат".into(),
+            title_is_custom: None,
             session_id: None,
             draft: String::new(),
             created_at: now(),

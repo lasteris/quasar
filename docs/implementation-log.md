@@ -45,3 +45,17 @@
 - Owner explicitly authorized closing the test window; its identified process was stopped.
 
 - Updated UI build: cargo test --locked passed 17/17; cargo clippy --locked --all-targets -- -D warnings passed; cargo build --locked passed.
+
+- Final independent review of 3c867478 by gpt-6.2-astra: six correctness findings, all accepted and fixed; no deferred minor findings.
+- Final: fixed Enter routing — submission_captures_origin_before_switching_to_another_host RED→GREEN; delayed_submission_keeps_text_typed_after_enter also passes.
+- Final: fixed session durability and identity — first_prompt_waits_until_session_identity_is_durable and resuming_rejects_a_different_session_identity RED→GREEN. The UI releases a prompt only after its session-ID revision is acknowledged by storage.
+- Final: fixed closing during a response — shutdown_retains_the_final_text_and_completion_for_draining RED→GREEN. All handles receive shutdown, join, and drain through the same event handler before the final database snapshot.
+- Final: fixed initial database recovery — storage_recovers_when_an_initial_path_error_is_resolved RED→GREEN. Failed initial opens retry without replacing data.
+- Final: fixed pending permission replies after a prompt error — failed_turn_replies_cancelled_to_outstanding_permission RED→GREEN.
+- Final: fixed manually chosen chat names — explicit_chat_title_survives_agent_updates_after_reopening RED→GREEN; old records without the optional flag still load.
+- Owner then explicitly requested a model picker matching the supplied composer screenshot. Connect the selected chat before its first prompt; show native dropdowns for actual model, thought-level and mode config. Disable further selection/submission until configuration is confirmed. No hardcoded model catalog.
+- Final suite after model-picker changes: 27/27 tests, cargo fmt, Clippy -D warnings and native build passed. Model selection before the first prompt is covered by the subprocess integration fixture.
+- Final: Ruling: live-model output remains unverified because agy rejects this environment's region. Keep this explicit; protocol success is not a successful answer. Cost: model execution can still fail for provider reasons.
+- Final: Ruling: live SSH remains unverified without a supplied configured VPS. Keep strict host checks and document setup. Cost: environment-specific remote connection issues may remain.
+- Final: Ruling: revised visual smoke remains unverified because the supported Computer Use helper repeatedly failed. Deliver the compiled build with this limitation. Cost: layout or pointer-interaction defects may remain despite source and core checks.
+- Live installed agy validation also passed: 8 advertised models, successful session/set_config_option to gemini-4-carbon, thought-level available, no prompt sent.

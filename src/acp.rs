@@ -121,6 +121,7 @@ pub fn ssh_arguments(host: &str, cwd: &str, folders: &[String]) -> Result<Vec<St
 
 enum AgentCommand {
     Prompt(String),
+    SessionPersisted(String),
     Cancel,
     Permission(Value, Option<String>),
     Configure(String, String),
@@ -130,25 +131,46 @@ enum AgentCommand {
 pub struct AgentHandle {
     commands: Sender<AgentCommand>,
     pub events: Receiver<AgentEvent>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl AgentHandle {
     pub fn spawn(config: LaunchConfig) -> Self {
         let (commands, commands_rx) = mpsc::channel();
         let (events_tx, events) = mpsc::channel();
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             if let Err(error) = run(config, commands_rx, &events_tx) {
                 let _ = events_tx.send(AgentEvent::Error(format!("{error:#}")));
             }
             let _ = events_tx.send(AgentEvent::Closed);
         });
-        Self { commands, events }
+        Self {
+            commands,
+            events,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn request_shutdown(&self) {
+        let _ = self.commands.send(AgentCommand::Shutdown);
+    }
+    pub fn shutdown(&mut self) {
+        self.request_shutdown();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 
     pub fn prompt(&self, text: String) -> Result<()> {
         self.commands
             .send(AgentCommand::Prompt(text))
             .context("Соединение с agy закрыто")
+    }
+    /// Release queued prompts only after the caller has durably saved this identity.
+    pub fn session_persisted(&self, session_id: String) {
+        let _ = self
+            .commands
+            .send(AgentCommand::SessionPersisted(session_id));
     }
     pub fn cancel(&self) {
         let _ = self.commands.send(AgentCommand::Cancel);
@@ -163,7 +185,7 @@ impl AgentHandle {
 
 impl Drop for AgentHandle {
     fn drop(&mut self) {
-        let _ = self.commands.send(AgentCommand::Shutdown);
+        self.shutdown();
     }
 }
 
@@ -299,6 +321,8 @@ fn run(
     let mut next_id = 3_u64;
     let mut session: Option<String> = None;
     let mut queued_prompt: Option<String> = None;
+    let mut session_persisted = false;
+    let mut shutting_down = false;
     let mut prompt_id: Option<u64> = None;
     let mut permission_ids: HashMap<String, PermissionRequest> = HashMap::new();
     let mut config_requests = HashMap::new();
@@ -312,16 +336,28 @@ fn run(
         while let Ok(action) = commands.try_recv() {
             match action {
                 AgentCommand::Shutdown => {
+                    if shutting_down {
+                        continue;
+                    }
+                    shutting_down = true;
+                    queued_prompt = None;
                     for (_, permission) in permission_ids.drain() {
                         let _ = send(&mut stdin, &permission_response(permission.id, None));
                     }
-                    if let Some(sid) = &session {
+                    if prompt_id.is_some()
+                        && let Some(sid) = &session
+                    {
+                        cancel_started = Some(Instant::now());
                         let _ = send(
                             &mut stdin,
                             &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}}),
                         );
                     }
-                    return Ok(());
+                }
+                AgentCommand::SessionPersisted(id) => {
+                    if session.as_deref() == Some(id.as_str()) {
+                        session_persisted = true;
+                    }
                 }
                 AgentCommand::Prompt(text) => {
                     if prompt_id.is_some() || queued_prompt.is_some() {
@@ -370,6 +406,9 @@ fn run(
                 }
             }
         }
+        if shutting_down && prompt_id.is_none() {
+            return Ok(());
+        }
         if session.is_none() && started.elapsed() > Duration::from_secs(90) {
             bail!("agy не завершил подключение за 90 секунд. {last_stderr}");
         }
@@ -377,7 +416,8 @@ fn run(
             let _ = events.send(AgentEvent::Completed("cancelled".into()));
             return Ok(());
         }
-        if prompt_id.is_none()
+        if session_persisted
+            && prompt_id.is_none()
             && config_requests.is_empty()
             && let (Some(sid), Some(text)) = (&session, queued_prompt.as_ref())
         {
@@ -454,7 +494,9 @@ fn run(
                 let _ = events.send(AgentEvent::Error(detail));
                 prompt_id = None;
                 cancel_started = None;
-                permission_ids.clear();
+                for (_, permission) in permission_ids.drain() {
+                    send(&mut stdin, &permission_response(permission.id, None))?;
+                }
             } else if config_requests.remove(&id).is_some() {
                 let _ = events.send(AgentEvent::ConfigError(detail));
             }
@@ -482,6 +524,11 @@ fn run(
                 .map(str::to_owned)
                 .or_else(|| config.session_id.clone())
                 .context("agy не вернул идентификатор чата")?;
+            if let Some(expected) = &config.session_id
+                && &sid != expected
+            {
+                bail!("agy вернул другую сессию при восстановлении чата");
+            }
             if sid.is_empty() {
                 bail!("agy вернул пустой идентификатор чата");
             }

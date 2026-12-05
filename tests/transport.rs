@@ -2,6 +2,9 @@ use quasar::acp::{AgentEvent, AgentHandle, LaunchConfig, Update};
 use std::{path::PathBuf, time::Duration};
 
 fn agent(folder: &std::path::Path, resume: bool) -> AgentHandle {
+    agent_with_session(folder, resume.then_some("fixture-session"))
+}
+fn agent_with_session(folder: &std::path::Path, session: Option<&str>) -> AgentHandle {
     AgentHandle::spawn(LaunchConfig {
         executable: std::env::var_os("QUASAR_TEST_PYTHON")
             .map(PathBuf::from)
@@ -13,7 +16,7 @@ fn agent(folder: &std::path::Path, resume: bool) -> AgentHandle {
         cwd: folder.into(),
         folders: vec![folder.into()],
         ssh_host: None,
-        session_id: resume.then(|| "fixture-session".into()),
+        session_id: session.map(str::to_owned),
     })
 }
 fn event(agent: &AgentHandle) -> AgentEvent {
@@ -24,7 +27,10 @@ fn event(agent: &AgentHandle) -> AgentEvent {
 }
 fn ready(agent: &AgentHandle) {
     match event(agent) {
-        AgentEvent::Ready { session_id, .. } => assert_eq!(session_id, "fixture-session"),
+        AgentEvent::Ready { session_id, .. } => {
+            assert_eq!(session_id, "fixture-session");
+            agent.session_persisted(session_id);
+        }
         other => panic!("Expected ready, got {other:?}"),
     }
 }
@@ -86,4 +92,91 @@ fn rejected_configuration_does_not_discard_queued_prompt() {
     handle.prompt("hello".into()).unwrap();
     assert!(matches!(event(&handle), AgentEvent::ConfigError(_)));
     assert_eq!(answer(&handle), ("Привет 🪐".into(), "end_turn".into()));
+}
+
+#[test]
+fn first_prompt_waits_until_session_identity_is_durable() {
+    let folder = tempfile::tempdir().unwrap();
+    let handle = agent(folder.path(), false);
+    handle.prompt("hello".into()).unwrap();
+    let AgentEvent::Ready { session_id, .. } = event(&handle) else {
+        panic!("expected Ready")
+    };
+    assert!(
+        handle
+            .events
+            .recv_timeout(Duration::from_millis(250))
+            .is_err(),
+        "agent executed a prompt before its session ID was saved"
+    );
+    handle.session_persisted("wrong-session".into());
+    assert!(
+        handle
+            .events
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+    handle.session_persisted(session_id);
+    assert_eq!(answer(&handle).0, "Привет 🪐");
+}
+
+#[test]
+fn failed_turn_replies_cancelled_to_outstanding_permission() {
+    let folder = tempfile::tempdir().unwrap();
+    let handle = agent(folder.path(), false);
+    ready(&handle);
+    handle.prompt("permission-error".into()).unwrap();
+    assert!(matches!(event(&handle), AgentEvent::Permission(_)));
+    assert!(matches!(event(&handle), AgentEvent::Error(_)));
+    handle.prompt("check-permission-error".into()).unwrap();
+    assert_eq!(answer(&handle).0, "cancelled");
+}
+
+#[test]
+fn resuming_rejects_a_different_session_identity() {
+    let folder = tempfile::tempdir().unwrap();
+    let handle = agent_with_session(folder.path(), Some("different-load-fixture"));
+    assert!(
+        matches!(event(&handle), AgentEvent::Error(_)),
+        "session/load must not switch identities"
+    );
+}
+
+#[test]
+fn shutdown_retains_the_final_text_and_completion_for_draining() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut handle = agent(folder.path(), false);
+    ready(&handle);
+    handle.prompt("wait-close".into()).unwrap();
+    assert!(matches!(
+        event(&handle),
+        AgentEvent::Update(Update::Text(_))
+    ));
+    handle.shutdown();
+    assert_eq!(answer(&handle), (" final tail".into(), "cancelled".into()));
+    assert!(matches!(event(&handle), AgentEvent::Closed));
+}
+
+#[test]
+fn model_can_be_selected_before_the_first_prompt() {
+    let folder = tempfile::tempdir().unwrap();
+    let handle = agent(folder.path(), false);
+    let AgentEvent::Ready { session_id, config } = event(&handle) else {
+        panic!("expected model options on connect")
+    };
+    assert!(
+        config.iter().any(|o| o["id"] == "model"),
+        "models must be available before prompting"
+    );
+    handle.session_persisted(session_id);
+    handle.configure("model".into(), "model-b".into());
+    let AgentEvent::Config(config) = event(&handle) else {
+        panic!("expected selected model confirmation")
+    };
+    assert_eq!(
+        config.iter().find(|o| o["id"] == "model").unwrap()["currentValue"],
+        "model-b"
+    );
+    handle.prompt("show-config".into()).unwrap();
+    assert_eq!(answer(&handle).0, "model-b");
 }

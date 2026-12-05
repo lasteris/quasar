@@ -167,3 +167,110 @@ fn closing_storage_worker_flushes_the_latest_queued_snapshot() {
     drop(handle);
     assert_eq!(Store::open(data.path()).unwrap().load().unwrap(), ws);
 }
+
+#[test]
+fn submission_captures_origin_before_switching_to_another_host() {
+    use quasar::model::Submission;
+    let mut ws = Workspace::default();
+    let pa = ws
+        .add_remote_project("A", vec!["/srv/a".into()], None, "host-a")
+        .unwrap();
+    let pb = ws
+        .add_remote_project("B", vec!["/srv/b".into()], None, "host-b")
+        .unwrap();
+    let a = ws.add_chat(&pa).unwrap();
+    let b = ws.add_chat(&pb).unwrap();
+    ws.chats[0].draft = "task A".into();
+    ws.chats[1].draft = "unsent task B".into();
+    ws.selected_chat = Some(a.clone());
+    let request = Submission::capture(&ws, "task A").expect("Enter must capture a submission");
+    ws.selected_chat = Some(b.clone());
+    ws.begin_submission(&request).unwrap();
+    assert_eq!(request.chat_id, a);
+    assert_eq!(request.text, "task A");
+    assert!(ws.messages.iter().all(|m| m.chat_id == a));
+    assert_eq!(ws.messages[0].text, "task A");
+    assert_eq!(ws.chats[1].draft, "unsent task B");
+    assert!(ws.chats[0].draft.is_empty());
+    assert_eq!(ws.selected_chat, Some(b));
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn explicit_chat_title_survives_agent_updates_after_reopening() {
+    use quasar::store::Store;
+    let data = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::default();
+    let p = ws
+        .add_remote_project("P", vec!["/srv/p".into()], None, "devbox")
+        .unwrap();
+    let id = ws.add_chat(&p).unwrap();
+    ws.rename_chat(&id, "Моё название").unwrap();
+    {
+        let mut store = Store::open(data.path()).unwrap();
+        store.save(&ws).unwrap();
+    }
+    let mut loaded = Store::open(data.path()).unwrap().load().unwrap();
+    loaded.update_chat_title(&id, "Agent title");
+    assert_eq!(loaded.chats[0].title, "Моё название");
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn storage_recovers_when_an_initial_path_error_is_resolved() {
+    use quasar::store::{StoreEvent, StoreHandle};
+    use std::time::Duration;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("database");
+    std::fs::write(&path, "blocking file").unwrap();
+    let handle = StoreHandle::spawn(path.clone());
+    assert!(matches!(
+        handle.events.recv_timeout(Duration::from_secs(10)).unwrap(),
+        StoreEvent::Error(_)
+    ));
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        handle
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("storage must retry opening"),
+        StoreEvent::Loaded(_)
+    ));
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn old_chat_records_load_without_the_custom_title_flag() {
+    use quasar::model::Chat;
+    use surrealdb::types::{SurrealValue, Value};
+    let mut ws = Workspace::default();
+    let p = ws
+        .add_remote_project("P", vec!["/srv/p".into()], None, "devbox")
+        .unwrap();
+    ws.add_chat(&p).unwrap();
+    let original = ws.chats[0].clone();
+    let Value::Object(mut old_record) = original.clone().into_value() else {
+        panic!("expected object")
+    };
+    old_record.remove("title_is_custom");
+    assert_eq!(
+        Chat::from_value(Value::Object(old_record)).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn delayed_submission_keeps_text_typed_after_enter() {
+    use quasar::model::Submission;
+    let mut ws = Workspace::default();
+    let p = ws
+        .add_remote_project("P", vec!["/srv/p".into()], None, "devbox")
+        .unwrap();
+    ws.add_chat(&p).unwrap();
+    ws.chats[0].draft = "first".into();
+    let request = Submission::capture(&ws, "first").unwrap();
+    ws.chats[0].draft = "next draft".into();
+    ws.begin_submission(&request).unwrap();
+    assert_eq!(ws.messages[0].text, "first");
+    assert_eq!(ws.chats[0].draft, "next draft");
+}

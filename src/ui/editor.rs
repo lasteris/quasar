@@ -198,12 +198,7 @@ impl Shell {
                     next.add_group(&name)?;
                 }
                 EditKind::Chat(id) => {
-                    let name = valid_name(&name)?;
-                    next.chats
-                        .iter_mut()
-                        .find(|c| c.id == id)
-                        .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?
-                        .title = name;
+                    next.rename_chat(&id, &name)?;
                 }
                 EditKind::Project(existing) => {
                     let added = if remote {

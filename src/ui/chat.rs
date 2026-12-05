@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TextView;
 
 impl Shell {
@@ -55,6 +56,9 @@ impl Shell {
             .map(|h| format!("SSH · {h}"))
             .unwrap_or("Этот компьютер".into());
         let busy = self.agents.get(&id).is_some_and(|a| a.busy);
+        let connecting = self.agents.get(&id).is_some_and(|a| a.connecting);
+        let config_pending = self.agents.get(&id).is_some_and(|a| a.config_pending);
+        let connected = self.agents.get(&id).is_some_and(|a| a.handle.is_some());
         let permissions = self
             .agents
             .get(&id)
@@ -304,7 +308,7 @@ impl Shell {
                     .child(buttons),
             );
         }
-        let mut footer = div()
+        let footer = div()
             .px_6()
             .pt_2()
             .pb_5()
@@ -312,122 +316,192 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2();
-        if !config.is_empty() {
-            let mut options = div().flex().flex_wrap().gap_2();
-            for option in config {
-                let Some(config_id) = option["id"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                let value = option["currentValue"].as_str().unwrap_or_default();
-                let choices: Vec<Value> = option["options"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .flat_map(|o| o["options"].as_array().cloned().unwrap_or_else(|| vec![o]))
-                    .collect();
-                let current = choices
-                    .iter()
-                    .find(|o| o["value"] == value)
-                    .and_then(|o| o["name"].as_str())
-                    .unwrap_or(value);
-                let menu_id = config_id.clone();
-                options = options.child(
-                    Button::new(SharedString::from(format!("config-{config_id}")))
-                        .label(format!(
-                            "{}: {} ▾",
-                            option["name"].as_str().unwrap_or(&config_id),
-                            current
-                        ))
-                        .ghost()
-                        .small()
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.config_menu = if this.config_menu.as_ref() == Some(&menu_id) {
-                                None
-                            } else {
-                                Some(menu_id.clone())
-                            };
-                            cx.notify();
-                        })),
-                );
-                if self.config_menu.as_ref() == Some(&config_id) {
-                    let mut menu = div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .p_2()
-                        .rounded_lg()
-                        .bg(rgb(PANEL));
-                    for choice in choices {
+        let mut mode_controls = div().flex().items_center().gap_1();
+        let mut model_controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1();
+        for option in config {
+            let Some(config_id) = option["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let category = option["category"].as_str().unwrap_or(&config_id).to_owned();
+            let current_value = option["currentValue"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let choices: Vec<Value> = option["options"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|o| o["options"].as_array().cloned().unwrap_or_else(|| vec![o]))
+                .collect();
+            if choices.is_empty() {
+                continue;
+            }
+            let current = choices
+                .iter()
+                .find(|o| o["value"] == current_value)
+                .map(|choice| config_label(&category, choice))
+                .unwrap_or(current_value.clone());
+            let chat_id = id.clone();
+            let owner = cx.entity().downgrade();
+            let menu_category = category.clone();
+            let selector = Button::new(SharedString::from(format!("config-{config_id}")))
+                .label(current)
+                .icon(IconName::ChevronDown)
+                .ghost()
+                .small()
+                .disabled(busy || connecting || config_pending)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in &choices {
                         let Some(value) = choice["value"].as_str().map(str::to_owned) else {
                             continue;
                         };
-                        let label = choice["name"].as_str().unwrap_or(&value).to_owned();
+                        let owner = owner.clone();
+                        let chat_id = chat_id.clone();
                         let config_id = config_id.clone();
-                        let chat_id = id.clone();
-                        menu = menu.child(
-                            Button::new(SharedString::from(format!("choice-{config_id}-{value}")))
-                                .label(label)
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(handle) =
-                                        this.agents.get(&chat_id).and_then(|a| a.handle.as_ref())
-                                    {
-                                        handle.configure(config_id.clone(), value.clone());
-                                    }
-                                    this.config_menu = None;
-                                    cx.notify();
-                                })),
+                        menu = menu.item(
+                            PopupMenuItem::new(config_label(&menu_category, choice))
+                                .checked(value == current_value)
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.change_config(
+                                            &chat_id,
+                                            config_id.clone(),
+                                            value.clone(),
+                                            cx,
+                                        )
+                                    });
+                                }),
                         );
                     }
-                    footer = footer.child(menu);
-                }
+                    menu
+                });
+            if category == "mode" {
+                mode_controls = mode_controls.child(selector);
+            } else {
+                model_controls = model_controls.child(selector);
             }
-            footer = footer.child(options);
+        }
+        if connecting {
+            model_controls = model_controls.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child("Загружаем модели…"),
+            );
+        } else if config_pending {
+            model_controls =
+                model_controls.child(div().text_sm().text_color(rgb(ACCENT)).child("Применяем…"));
+        } else if !connected {
+            let retry_id = id.clone();
+            model_controls = model_controls.child(
+                Button::new("load-models")
+                    .label("Загрузить модели")
+                    .icon(IconName::RefreshCw)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.connect_chat(&retry_id);
+                        cx.notify();
+                    })),
+            );
+        } else if self.agents.get(&id).is_some_and(|a| a.config.is_empty()) {
+            model_controls = model_controls.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child("Модель задаёт agy"),
+            );
         }
         let stop_id = id.clone();
-        footer = footer.child(
-            div()
-                .p_3()
-                .rounded_xl()
-                .bg(rgb(CARD))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    Textarea::new(&self.composer)
-                        .appearance(false)
-                        .disabled(!self.loaded),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child("Enter — отправить · Shift+Enter — новая строка"),
-                        )
-                        .child(if busy {
-                            Button::new("stop").label("Остановить").on_click(
-                                cx.listener(move |this, _, _, cx| this.stop(&stop_id, cx)),
-                            )
-                        } else {
-                            Button::new("send")
-                                .label("Отправить ↑")
-                                .primary()
-                                .disabled(self.composer.read(cx).value().trim().is_empty())
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                )
-                        }),
-                ),
-        );
+        let footer = footer
+            .child(
+                div()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(rgb(CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .disabled(!self.loaded),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(mode_controls)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(model_controls)
+                                    .child(if busy {
+                                        Button::new("stop").label("Остановить").on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.stop(&stop_id, cx)
+                                            }),
+                                        )
+                                    } else {
+                                        Button::new("send")
+                                            .label("Отправить ↑")
+                                            .primary()
+                                            .disabled(
+                                                config_pending
+                                                    || self
+                                                        .composer
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .is_empty(),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit(window, cx)
+                                            }))
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Enter — отправить · Shift+Enter — новая строка"),
+            );
         pane.child(footer).into_any_element()
     }
+}
+
+fn config_label(category: &str, choice: &Value) -> String {
+    let value = choice["value"].as_str().unwrap_or_default();
+    let translated = match (category, value) {
+        ("thought_level", "low") => Some("Низкое"),
+        ("thought_level", "medium") => Some("Среднее"),
+        ("thought_level", "high") => Some("Высокое"),
+        ("thought_level", "xhigh") => Some("Очень высокое"),
+        ("mode", "default") => Some("Спрашивать"),
+        ("mode", "accept-edits") => Some("Разрешать правки"),
+        ("mode", "auto") => Some("Авто"),
+        ("mode", "plan") => Some("Планирование"),
+        _ => None,
+    };
+    translated
+        .unwrap_or_else(|| choice["name"].as_str().unwrap_or(value))
+        .into()
 }
