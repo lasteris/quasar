@@ -1,9 +1,11 @@
+mod agents;
 mod chat;
 mod chat_actions;
 mod editor;
 mod quota;
 mod sidebar;
 
+use agents::{AgentManager, PendingTurn};
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -13,15 +15,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use quasar::{
-    cli::{self, AgentEvent, AgentHandle, LaunchConfig, PermissionRequest, Update},
+    cli::{self, AgentEvent, AgentHandle, LaunchConfig, Update, Wakeup},
     model::{Submission, Workspace, valid_name},
     store::{StoreEvent, StoreHandle},
 };
-use serde_json::Value;
+use quota::QuotaState;
 use std::{
-    collections::HashMap,
     path::PathBuf,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -46,28 +47,11 @@ struct Editor {
     group: Option<String>,
     error: Option<String>,
 }
-#[derive(Default)]
-struct LiveChat {
-    handle: Option<AgentHandle>,
-    busy: bool,
-    answer_id: Option<String>,
-    permissions: Vec<PermissionRequest>,
-    config: Vec<Value>,
-    connecting: bool,
-    config_pending: bool,
-    executable_path: Option<String>,
-    tools: HashMap<String, String>,
-    pending_session_save: Option<(u64, String)>,
-}
-struct PendingTurn {
-    revision: u64,
-    chat: String,
-    prompt: String,
-}
-
 pub struct Shell {
     workspace: Workspace,
     store: StoreHandle,
+    wakeup: Wakeup,
+    save_timer_armed: bool,
     loaded: bool,
     revision: u64,
     saved_revision: u64,
@@ -78,20 +62,13 @@ pub struct Shell {
     composer: Entity<TextareaState>,
     search: Entity<InputState>,
     editor: Option<Editor>,
-    agents: HashMap<String, LiveChat>,
-    retiring_agents: Vec<AgentHandle>,
-    pending: Vec<PendingTurn>,
+    agents: AgentManager,
     scroller: Entity<MessageScrollerState>,
     composer_needs_sync: bool,
     folder_rx: Option<(EntityId, mpsc::Receiver<Option<Vec<PathBuf>>>)>,
     send_requested: Option<Submission>,
     local_agy: PathBuf,
-    quota: Option<cli::usage::QuotaSnapshot>,
-    quota_error: Option<String>,
-    quota_updated_at: Option<Instant>,
-    quota_rx: Option<mpsc::Receiver<std::result::Result<cli::usage::QuotaSnapshot, String>>>,
-    quota_open: bool,
-    quota_target_label: String,
+    quota: QuotaState,
 }
 
 impl Shell {
@@ -116,6 +93,7 @@ impl Shell {
                     if available && this.send_requested.is_none() {
                         this.send_requested =
                             Submission::capture(&this.workspace, &input.read(cx).value());
+                        (this.wakeup)();
                     }
                 }
                 InputEvent::Change => {
@@ -124,6 +102,7 @@ impl Shell {
                     {
                         chat.draft = input.read(cx).value().to_string();
                         this.dirty = true;
+                        (this.wakeup)();
                     }
                 }
                 _ => {}
@@ -133,12 +112,15 @@ impl Shell {
         .detach();
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
-        let executor = cx.background_executor().clone();
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+        let wakeup: Wakeup = Arc::new(move || {
+            let _ = wake_tx.try_send(());
+        });
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                executor.timer(Duration::from_millis(40)).await;
+            while wake_rx.recv().await.is_ok() {
+                while wake_rx.try_recv().is_ok() {}
                 if this
-                    .update_in(cx, |this, window, cx| this.poll(window, cx))
+                    .update_in(cx, |this, window, cx| this.process_events(window, cx))
                     .is_err()
                 {
                     break;
@@ -148,7 +130,9 @@ impl Shell {
         .detach();
         let mut shell = Self {
             workspace: Workspace::default(),
-            store: StoreHandle::spawn(data_directory()),
+            store: StoreHandle::spawn_with_wakeup(data_directory(), Some(wakeup.clone())),
+            wakeup,
+            save_timer_armed: false,
             loaded: false,
             revision: 0,
             saved_revision: 0,
@@ -159,20 +143,13 @@ impl Shell {
             composer,
             search,
             editor: None,
-            agents: HashMap::new(),
-            retiring_agents: Vec::new(),
-            pending: Vec::new(),
+            agents: AgentManager::default(),
             scroller,
             composer_needs_sync: false,
             folder_rx: None,
             send_requested: None,
             local_agy: cli::find_agy(),
-            quota: None,
-            quota_error: None,
-            quota_updated_at: None,
-            quota_rx: None,
-            quota_open: false,
-            quota_target_label: "Этот компьютер".into(),
+            quota: QuotaState::default(),
         };
         shell.start_initial_quota_fetch();
         shell
@@ -208,6 +185,7 @@ impl Shell {
             .count();
         self.scroller.update(cx, |state, cx| state.reset(count, cx));
         self.dirty = true;
+        (self.wakeup)();
         cx.notify();
     }
 
@@ -262,13 +240,13 @@ impl Shell {
                     self.composer
                         .update(cx, |state, cx| state.set_value("", window, cx));
                 }
-                let live = self.agents.entry(id.clone()).or_default();
+                let live = self.agents.entry(id.clone());
                 live.busy = true;
                 live.answer_id = Some(answer_id);
                 live.permissions.clear();
                 live.tools.clear();
                 let revision = self.save();
-                self.pending.push(PendingTurn {
+                self.agents.pending.push(PendingTurn {
                     revision,
                     chat: id,
                     prompt: request.text,
@@ -296,7 +274,7 @@ impl Shell {
             self.error = Some("В чате не задана рабочая папка".into());
             return;
         };
-        let live = self.agents.entry(id.into()).or_default();
+        let live = self.agents.entry(id.into());
         live.connecting = true;
         live.config_pending = false;
         live.config.clear();
@@ -305,18 +283,21 @@ impl Shell {
         } else {
             None
         };
-        live.handle = Some(AgentHandle::spawn(LaunchConfig {
-            executable: self.local_agy.clone(),
-            arguments: vec![],
-            cwd: folder.into(),
-            folders: chat.folders.iter().map(PathBuf::from).collect(),
-            session_id: chat.session_id,
-            ssh_host: chat.ssh_host,
-            model: chat.cli_model,
-            mode: chat.cli_mode.unwrap_or_else(|| "review".into()),
-            hook_executable: std::env::current_exe()
-                .unwrap_or_else(|_| PathBuf::from("Quasar.exe")),
-        }));
+        live.handle = Some(AgentHandle::spawn_with_wakeup(
+            LaunchConfig {
+                executable: self.local_agy.clone(),
+                arguments: vec![],
+                cwd: folder.into(),
+                folders: chat.folders.iter().map(PathBuf::from).collect(),
+                session_id: chat.session_id,
+                ssh_host: chat.ssh_host,
+                model: chat.cli_model,
+                mode: chat.cli_mode.unwrap_or_else(|| "review".into()),
+                hook_executable: std::env::current_exe()
+                    .unwrap_or_else(|_| PathBuf::from("Quasar.exe")),
+            },
+            Some(self.wakeup.clone()),
+        ));
     }
 
     fn change_config(&mut self, chat: &str, config: String, value: String, cx: &mut Context<Self>) {
@@ -345,7 +326,7 @@ impl Shell {
     }
 
     fn finish(&mut self, id: &str, error: Option<String>, status: &str) {
-        let live = self.agents.entry(id.into()).or_default();
+        let live = self.agents.entry(id.into());
         live.busy = false;
         live.permissions.clear();
         for message in &mut self.workspace.messages {
@@ -384,8 +365,8 @@ impl Shell {
     }
 
     fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
-        let waiting_for_save = self.pending.iter().any(|p| p.chat == id);
-        self.pending.retain(|p| p.chat != id);
+        let waiting_for_save = self.agents.pending.iter().any(|p| p.chat == id);
+        self.agents.pending.retain(|p| p.chat != id);
         if waiting_for_save {
             self.finish(id, None, "interrupted");
             cx.notify();
@@ -407,15 +388,13 @@ impl Shell {
             return;
         }
         match event {
-            AgentEvent::Executable(path) => {
-                self.agents.entry(id).or_default().executable_path = Some(path)
-            }
+            AgentEvent::Executable(path) => self.agents.entry(id).executable_path = Some(path),
             AgentEvent::Ready { session_id, config } => {
                 if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
                     chat.session_id = Some(session_id.clone());
                 }
                 let revision = self.save();
-                let live = self.agents.entry(id).or_default();
+                let live = self.agents.entry(id);
                 live.config = config;
                 live.connecting = false;
                 live.pending_session_save = Some((revision, session_id));
@@ -424,31 +403,26 @@ impl Shell {
                 if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
                     chat.cli_model = config
                         .iter()
-                        .find(|c| c["id"] == "model")
-                        .and_then(|c| c["selectedSlug"].as_str())
-                        .map(str::to_owned);
+                        .find(|c| c.id == "model")
+                        .and_then(|c| c.selected_slug.clone());
                     chat.cli_mode = config
                         .iter()
-                        .find(|c| c["id"] == "mode")
-                        .and_then(|c| c["currentValue"].as_str())
-                        .map(str::to_owned);
+                        .find(|c| c.id == "mode")
+                        .map(|c| c.current_value.clone());
                 }
-                let live = self.agents.entry(id).or_default();
+                let live = self.agents.entry(id);
                 live.config = config;
                 live.config_pending = false;
                 live.connecting = false;
                 self.save();
             }
             AgentEvent::ConfigError(error) => {
-                self.agents.entry(id).or_default().config_pending = false;
+                self.agents.entry(id).config_pending = false;
                 self.error = Some(format!("Настройка agy не изменена: {error}"))
             }
-            AgentEvent::Permission(permission) => self
-                .agents
-                .entry(id)
-                .or_default()
-                .permissions
-                .push(permission),
+            AgentEvent::Permission(permission) => {
+                self.agents.entry(id).permissions.push(permission)
+            }
             AgentEvent::Update(update) => {
                 match update {
                     Update::Text(text) => {
@@ -486,7 +460,6 @@ impl Shell {
                         if let Some(message_id) = message_id {
                             self.agents
                                 .entry(id.clone())
-                                .or_default()
                                 .tools
                                 .insert(tool_id, message_id.clone());
                             if let Some(message) = self
@@ -548,16 +521,7 @@ impl Shell {
         }
     }
 
-    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.retiring_agents.retain(|handle| {
-            loop {
-                match handle.events.try_recv() {
-                    Ok(AgentEvent::Closed) | Err(mpsc::TryRecvError::Disconnected) => return false,
-                    Err(mpsc::TryRecvError::Empty) => return true,
-                    Ok(_) => {}
-                }
-            }
-        });
+    fn process_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         while let Ok(event) = self.store.events.try_recv() {
             changed = true;
@@ -582,30 +546,8 @@ impl Shell {
                     {
                         self.error = None;
                     }
-                    for live in self.agents.values_mut() {
-                        if let Some((required, sid)) = &live.pending_session_save
-                            && *required <= revision
-                        {
-                            if let Some(handle) = &live.handle {
-                                handle.session_persisted(sid.clone());
-                            }
-                            live.pending_session_save = None;
-                        }
-                    }
-                    let mut ready = Vec::new();
-                    self.pending.retain_mut(|turn| {
-                        if turn.revision <= revision {
-                            ready.push(PendingTurn {
-                                revision: turn.revision,
-                                chat: turn.chat.clone(),
-                                prompt: std::mem::take(&mut turn.prompt),
-                            });
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    for turn in ready {
+                    self.agents.release_persisted_sessions(revision);
+                    for turn in self.agents.take_ready_turns(revision) {
                         self.dispatch(turn);
                     }
                 }
@@ -614,13 +556,7 @@ impl Shell {
                     self.storage_failed = true;
                     self.dirty = true;
                     self.last_save = Instant::now();
-                    let unsaved_sessions: Vec<_> = self
-                        .agents
-                        .iter()
-                        .filter(|(_, live)| live.busy && live.pending_session_save.is_some())
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    for id in unsaved_sessions {
+                    for id in self.agents.unsaved_busy_chats() {
                         if let Some(live) = self.agents.get_mut(&id) {
                             live.handle = None;
                             live.pending_session_save = None;
@@ -631,7 +567,7 @@ impl Shell {
                             "error",
                         );
                     }
-                    for pending in self.pending.drain(..) {
+                    for pending in std::mem::take(&mut self.agents.pending) {
                         if let Some(live) = self.agents.get_mut(&pending.chat) {
                             live.busy = false;
                             if let Some(answer) = &live.answer_id
@@ -646,15 +582,7 @@ impl Shell {
                 }
             }
         }
-        let mut events = Vec::new();
-        for (id, live) in &self.agents {
-            if let Some(handle) = &live.handle {
-                while let Ok(event) = handle.events.try_recv() {
-                    events.push((id.clone(), event));
-                }
-            }
-        }
-        for (id, event) in events {
+        for (id, event) in self.agents.drain_events() {
             changed = true;
             self.apply_agent_event(id, event);
         }
@@ -678,20 +606,7 @@ impl Shell {
             self.folder_rx = None;
             changed = true;
         }
-        if let Some(rx) = &self.quota_rx
-            && let Ok(result) = rx.try_recv()
-        {
-            match result {
-                Ok(snapshot) => {
-                    self.quota = Some(snapshot);
-                    self.quota_error = None;
-                    self.quota_updated_at = Some(Instant::now());
-                }
-                Err(error) => {
-                    self.quota_error = Some(error);
-                }
-            }
-            self.quota_rx = None;
+        if self.quota.poll() {
             changed = true;
         }
         if self.composer_needs_sync {
@@ -703,12 +618,25 @@ impl Shell {
         if let Some(request) = self.send_requested.take() {
             self.submit_captured(request, window, cx);
         }
-        if self.loaded
-            && self.dirty
-            && self.last_save.elapsed()
-                > Duration::from_millis(if self.storage_failed { 5000 } else { 700 })
-        {
-            self.save();
+        if self.loaded && self.dirty {
+            let interval = Duration::from_millis(if self.storage_failed { 5000 } else { 700 });
+            let elapsed = self.last_save.elapsed();
+            if elapsed >= interval {
+                self.save();
+            } else if !self.save_timer_armed {
+                self.save_timer_armed = true;
+                let remaining = interval - elapsed;
+                let executor = cx.background_executor().clone();
+                let wakeup = self.wakeup.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    executor.timer(remaining).await;
+                    let _ = this.update(cx, |this, _| {
+                        this.save_timer_armed = false;
+                    });
+                    wakeup();
+                })
+                .detach();
+            }
         }
         if changed {
             let count = self
@@ -733,26 +661,10 @@ impl Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
-        for handle in &self.retiring_agents {
-            handle.request_shutdown();
-        }
-        for live in self.agents.values() {
-            if let Some(handle) = &live.handle {
-                handle.request_shutdown();
-            }
-        }
-        let mut final_events = Vec::new();
-        for (id, live) in &mut self.agents {
-            if let Some(handle) = &mut live.handle {
-                handle.shutdown();
-                final_events.extend(handle.events.try_iter().map(|event| (id.clone(), event)));
-            }
-        }
+        let final_events = self.agents.shutdown_all();
         for (id, event) in final_events {
             self.apply_agent_event(id, event);
         }
-        self.agents.clear();
-        self.retiring_agents.clear();
         self.workspace.recover_interrupted();
         if self.loaded {
             self.store.save(self.revision + 1, self.workspace.clone());
@@ -778,7 +690,7 @@ impl Render for Shell {
             .when(self.editor.is_some(), |view| {
                 view.child(self.render_editor(window, cx))
             })
-            .when(self.quota_open, |view| {
+            .when(self.quota.open, |view| {
                 view.child(self.render_quota_panel(window, cx))
             })
     }

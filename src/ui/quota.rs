@@ -1,11 +1,68 @@
 use super::*;
 use gpui_kit::assets::IconName;
-use quasar::cli::usage::UsageTarget;
+use quasar::cli::{
+    Wakeup,
+    usage::{QuotaSnapshot, UsageTarget},
+};
 use quasar::model::Chat;
+
+pub(super) struct QuotaState {
+    pub snapshot: Option<QuotaSnapshot>,
+    pub error: Option<String>,
+    pub updated_at: Option<Instant>,
+    pub rx: Option<mpsc::Receiver<std::result::Result<QuotaSnapshot, String>>>,
+    pub open: bool,
+    pub target_label: String,
+}
+
+impl Default for QuotaState {
+    fn default() -> Self {
+        Self {
+            snapshot: None,
+            error: None,
+            updated_at: None,
+            rx: None,
+            open: false,
+            target_label: "Этот компьютер".into(),
+        }
+    }
+}
+
+impl QuotaState {
+    pub fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.rx
+            && let Ok(result) = rx.try_recv()
+        {
+            match result {
+                Ok(snapshot) => {
+                    self.snapshot = Some(snapshot);
+                    self.error = None;
+                    self.updated_at = Some(Instant::now());
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                }
+            }
+            self.rx = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn spawn_fetch(&mut self, target: UsageTarget, wakeup: Wakeup) {
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = cli::usage::fetch(target).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
+            wakeup();
+        });
+    }
+}
 
 impl Shell {
     pub(super) fn start_initial_quota_fetch(&mut self) {
-        if self.quota_rx.is_some() {
+        if self.quota.rx.is_some() {
             return;
         }
         let target = UsageTarget {
@@ -14,12 +71,12 @@ impl Shell {
             cwd: None,
             ssh_host: None,
         };
-        self.quota_target_label = "Этот компьютер".into();
-        self.spawn_quota_fetch(target);
+        self.quota.target_label = "Этот компьютер".into();
+        self.quota.spawn_fetch(target, self.wakeup.clone());
     }
 
     pub(super) fn refresh_quota(&mut self, cx: &mut Context<Self>) {
-        if self.quota_rx.is_some() {
+        if self.quota.rx.is_some() {
             return;
         }
         let selected = self
@@ -50,19 +107,10 @@ impl Shell {
                 "Этот компьютер".into(),
             )
         };
-        self.quota_target_label = label;
-        self.quota_error = None;
-        self.spawn_quota_fetch(target);
+        self.quota.target_label = label;
+        self.quota.error = None;
+        self.quota.spawn_fetch(target, self.wakeup.clone());
         cx.notify();
-    }
-
-    fn spawn_quota_fetch(&mut self, target: UsageTarget) {
-        let (tx, rx) = mpsc::channel();
-        self.quota_rx = Some(rx);
-        std::thread::spawn(move || {
-            let result = cli::usage::fetch(target).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(result);
-        });
     }
 
     pub(super) fn quota_indicator(
@@ -71,9 +119,9 @@ impl Shell {
         colors: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let loading = self.quota_rx.is_some();
+        let loading = self.quota.rx.is_some();
         let model = chat.and_then(|c| c.cli_model.as_deref());
-        let (label, tooltip, warn) = if let Some(snapshot) = &self.quota {
+        let (label, tooltip, warn) = if let Some(snapshot) = &self.quota.snapshot {
             let summary = snapshot.compact_summary(model);
             let warn = snapshot.lowest_fraction() < 0.15;
             let tip = if loading {
@@ -88,7 +136,7 @@ impl Shell {
                 "Загружаем лимиты аккаунта из agy usage…".into(),
                 false,
             )
-        } else if let Some(error) = &self.quota_error {
+        } else if let Some(error) = &self.quota.error {
             (
                 "Лимиты · !".into(),
                 format!("Не удалось загрузить лимиты: {error}"),
@@ -108,8 +156,8 @@ impl Shell {
             .small()
             .tooltip(tooltip)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.quota_open = true;
-                if this.quota.is_none() && this.quota_rx.is_none() {
+                this.quota.open = true;
+                if this.quota.snapshot.is_none() && this.quota.rx.is_none() {
                     this.refresh_quota(cx);
                 } else {
                     cx.notify();
@@ -127,17 +175,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = palette(cx);
-        let loading = self.quota_rx.is_some();
+        let loading = self.quota.rx.is_some();
         let freshness = if loading {
-            format!("{} · обновляем…", self.quota_target_label)
-        } else if let Some(updated_at) = self.quota_updated_at {
+            format!("{} · обновляем…", self.quota.target_label)
+        } else if let Some(updated_at) = self.quota.updated_at {
             format!(
                 "{} · {}",
-                self.quota_target_label,
+                self.quota.target_label,
                 format_age(updated_at.elapsed())
             )
         } else {
-            self.quota_target_label.clone()
+            self.quota.target_label.clone()
         };
 
         let mut body = div().flex().flex_col().gap_4().p_6().child(
@@ -196,13 +244,13 @@ impl Shell {
                         .ghost()
                         .small()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.quota_open = false;
+                            this.quota.open = false;
                             cx.notify();
                         })),
                 ),
         );
 
-        if let Some(error) = &self.quota_error {
+        if let Some(error) = &self.quota.error {
             body = body.child(
                 div()
                     .p_3()
@@ -214,7 +262,7 @@ impl Shell {
             );
         }
 
-        if let Some(snapshot) = &self.quota {
+        if let Some(snapshot) = &self.quota.snapshot {
             for (g_idx, group) in snapshot.groups.iter().enumerate() {
                 let mut card = div()
                     .id(("quota-group", g_idx))
@@ -365,7 +413,7 @@ impl Shell {
                     .label("Закрыть")
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.quota_open = false;
+                        this.quota.open = false;
                         cx.notify();
                     })),
             );

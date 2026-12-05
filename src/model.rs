@@ -5,12 +5,9 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
-#[cfg(feature = "storage")]
-use surrealdb::types::SurrealValue;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "storage", derive(surrealdb::types::SurrealValue))]
 pub struct Group {
     pub id: String,
     pub name: String,
@@ -18,7 +15,6 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "storage", derive(surrealdb::types::SurrealValue))]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -29,7 +25,6 @@ pub struct Project {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "storage", derive(surrealdb::types::SurrealValue))]
 pub struct Chat {
     pub id: String,
     pub project_id: String,
@@ -48,7 +43,6 @@ pub struct Chat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "storage", derive(surrealdb::types::SurrealValue))]
 pub struct Message {
     pub id: String,
     pub chat_id: String,
@@ -210,7 +204,7 @@ impl Workspace {
         let first = folders
             .first()
             .ok_or_else(|| anyhow::anyhow!("Укажите хотя бы одну папку на сервере"))?;
-        crate::acp::ssh_arguments(host, first, &folders)?;
+        crate::cli::env::validate_ssh_target(host, first, &folders)?;
         let mut unique = Vec::new();
         for folder in folders {
             if !unique.contains(&folder) {
@@ -318,7 +312,7 @@ impl Workspace {
             );
             ensure!(!project.folders.is_empty(), "Проект без папок");
             if let Some(host) = &project.ssh_host {
-                crate::acp::ssh_arguments(host, &project.folders[0], &project.folders)?;
+                crate::cli::env::validate_ssh_target(host, &project.folders[0], &project.folders)?;
             }
         }
         for chat in &self.chats {
@@ -333,7 +327,7 @@ impl Workspace {
             );
             ensure!(!chat.folders.is_empty(), "Чат без рабочего окружения");
             if let Some(host) = &chat.ssh_host {
-                crate::acp::ssh_arguments(host, &chat.folders[0], &chat.folders)?;
+                crate::cli::env::validate_ssh_target(host, &chat.folders[0], &chat.folders)?;
             }
         }
         for message in &self.messages {

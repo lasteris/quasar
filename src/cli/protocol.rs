@@ -1,6 +1,6 @@
-use crate::acp::{AgentEvent, Update};
+use crate::cli::types::{AgentEvent, ConfigControl, ConfigOption, Update};
 use anyhow::{Result, bail, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct Model {
@@ -74,34 +74,78 @@ impl Catalog {
         *selected = Some(found.slug.clone());
         Ok(())
     }
-    pub fn config(&self, selected: Option<&str>, mode: &str) -> Vec<Value> {
+    pub fn config(&self, selected: Option<&str>, mode: &str) -> Vec<ConfigControl> {
         let current = selected.and_then(|s| self.0.iter().find(|m| m.slug == s));
-        let mut families = vec![json!({"value":"default", "name":"Auto"})];
+        let mut families = vec![ConfigOption {
+            value: "default".into(),
+            name: "Auto".into(),
+        }];
         for model in &self.0 {
-            if !families.iter().any(|v| v["value"] == model.family) {
-                families.push(json!({"value":model.family,"name":model.label}));
+            if !families.iter().any(|v| v.value == model.family) {
+                families.push(ConfigOption {
+                    value: model.family.clone(),
+                    name: model.label.clone(),
+                });
             }
         }
         if current.is_none()
             && let Some(saved) = selected
         {
-            families.push(json!({"value":saved,"name":format!("Недоступна: {saved}")}));
+            families.push(ConfigOption {
+                value: saved.into(),
+                name: format!("Недоступна: {saved}"),
+            });
         }
-        let mut config = vec![
-            json!({"id":"model","name":"Модель","type":"select","category":"model","currentValue":current.map(|m| m.family.as_str()).or(selected).unwrap_or("default"),"options":families}),
-        ];
+        let mut config = vec![ConfigControl {
+            id: "model".into(),
+            name: "Модель".into(),
+            category: "model".into(),
+            current_value: current
+                .map(|m| m.family.as_str())
+                .or(selected)
+                .unwrap_or("default")
+                .into(),
+            selected_slug: selected.map(str::to_owned),
+            options: families,
+        }];
         if let Some(current) = current {
             let options: Vec<_> = self
                 .0
                 .iter()
                 .filter(|m| m.family == current.family)
-                .map(|m| json!({"value":m.effort,"name":m.effort}))
+                .map(|m| ConfigOption {
+                    value: m.effort.clone(),
+                    name: m.effort.clone(),
+                })
                 .collect();
             if options.len() > 1 {
-                config.push(json!({"id":"thought_level","name":"Глубина","type":"select","category":"thought_level","currentValue":current.effort,"options":options}));
+                config.push(ConfigControl {
+                    id: "thought_level".into(),
+                    name: "Глубина".into(),
+                    category: "thought_level".into(),
+                    current_value: current.effort.clone(),
+                    selected_slug: None,
+                    options,
+                });
             }
         }
-        config.push(json!({"id":"mode","name":"Подтверждения","category":"mode","type":"select","currentValue":mode,"options":[{"value":"review","name":"Подтверждать действия"},{"value":"policy","name":"По правилам agy"}]}));
+        config.push(ConfigControl {
+            id: "mode".into(),
+            name: "Подтверждения".into(),
+            category: "mode".into(),
+            current_value: mode.into(),
+            selected_slug: None,
+            options: vec![
+                ConfigOption {
+                    value: "review".into(),
+                    name: "Подтверждать действия".into(),
+                },
+                ConfigOption {
+                    value: "policy".into(),
+                    name: "По правилам agy".into(),
+                },
+            ],
+        });
         config
     }
 }

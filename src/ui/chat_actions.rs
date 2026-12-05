@@ -47,19 +47,13 @@ impl Shell {
             cx.notify();
             return false;
         }
-        self.pending.retain(|turn| turn.chat != id);
+        self.agents.retire(id);
         if self
             .send_requested
             .as_ref()
             .is_some_and(|request| request.chat_id == id)
         {
             self.send_requested = None;
-        }
-        if let Some(live) = self.agents.remove(id)
-            && let Some(handle) = live.handle
-        {
-            handle.request_shutdown();
-            self.retiring_agents.push(handle);
         }
         if was_selected {
             if let Some(next) = self.workspace.selected_chat.clone() {

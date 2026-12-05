@@ -1,10 +1,12 @@
+pub mod env;
 pub mod hooks;
 mod process;
 pub mod protocol;
+pub mod types;
 pub mod usage;
 
-pub use crate::acp::{AgentEvent, PermissionRequest, Update, find_agy};
 use anyhow::{Context, Result, bail, ensure};
+pub use env::{find_agy, ssh_arguments, validate_ssh_target};
 use hooks::Mailbox;
 use process::{Line, Process};
 use protocol::{Catalog, Decoder};
@@ -13,10 +15,18 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     process::Command,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
+pub use types::{
+    AgentEvent, ConfigControl, ConfigOption, PermissionOption, PermissionRequest, Update,
+};
+
+pub type Wakeup = Arc<dyn Fn() + Send + Sync>;
 
 pub struct LaunchConfig {
     pub executable: PathBuf,
@@ -33,7 +43,7 @@ enum AgentCommand {
     Prompt(String),
     SessionPersisted(String),
     Cancel,
-    Permission(Value, Option<String>),
+    Permission(String, Option<String>),
     Configure(String, String),
     Shutdown,
 }
@@ -44,13 +54,17 @@ pub struct AgentHandle {
 }
 impl AgentHandle {
     pub fn spawn(config: LaunchConfig) -> Self {
+        Self::spawn_with_wakeup(config, None)
+    }
+    pub fn spawn_with_wakeup(config: LaunchConfig, wakeup: Option<Wakeup>) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
+        let emitter = EventSender { tx, wakeup };
         let worker = thread::spawn(move || {
-            if let Err(error) = run(config, &rx, &tx) {
-                let _ = tx.send(AgentEvent::Error(format!("{error:#}")));
+            if let Err(error) = run(config, &rx, &emitter) {
+                emitter.send(AgentEvent::Error(format!("{error:#}")));
             }
-            let _ = tx.send(AgentEvent::Closed);
+            emitter.send(AgentEvent::Closed);
         });
         Self {
             commands,
@@ -78,7 +92,7 @@ impl AgentHandle {
     pub fn cancel(&self) {
         let _ = self.commands.send(AgentCommand::Cancel);
     }
-    pub fn answer_permission(&self, id: Value, option: Option<String>) {
+    pub fn answer_permission(&self, id: String, option: Option<String>) {
         let _ = self.commands.send(AgentCommand::Permission(id, option));
     }
     pub fn configure(&self, id: String, value: String) {
@@ -91,40 +105,23 @@ impl Drop for AgentHandle {
     }
 }
 
-fn config_values(catalog: &Catalog, model: Option<&str>, mode: &str) -> Vec<Value> {
-    let mut values = catalog.config(model, mode);
-    values[0]["selectedSlug"] = json!(model);
-    values
+struct EventSender {
+    tx: Sender<AgentEvent>,
+    wakeup: Option<Wakeup>,
 }
+impl EventSender {
+    fn send(&self, event: AgentEvent) {
+        let _ = self.tx.send(event);
+        if let Some(wakeup) = &self.wakeup {
+            wakeup();
+        }
+    }
+}
+
 fn local_command(config: &LaunchConfig) -> Command {
     let mut command = Command::new(&config.executable);
     command.args(&config.arguments).current_dir(&config.cwd);
     command
-}
-pub fn ssh_arguments(host: &str, cwd: &str) -> Result<Vec<String>> {
-    // Reuse the validated host/path boundary, but execute the ordinary CLI relay.
-    crate::acp::ssh_arguments(host, cwd, &[])?;
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\"'\"'"));
-    let script = format!(
-        "cd {} && exec python3 -u -c {}",
-        quote(cwd),
-        quote(include_str!("remote.py"))
-    );
-    Ok(vec![
-        "-T".into(),
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=15".into(),
-        "-o".into(),
-        "ServerAliveInterval=5".into(),
-        "-o".into(),
-        "ServerAliveCountMax=2".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=yes".into(),
-        host.into(),
-        format!("sh -lc {}", quote(&script)),
-    ])
 }
 fn remote_process(
     config: &LaunchConfig,
@@ -142,16 +139,12 @@ fn remote_process(
     process.write(&json!({"action":action,"cwd":config.cwd,"folders":config.folders,"model":model,"session":session,"prompt":prompt,"mode":config.mode}))?;
     Ok(process)
 }
-fn run(
-    mut config: LaunchConfig,
-    rx: &Receiver<AgentCommand>,
-    tx: &Sender<AgentEvent>,
-) -> Result<()> {
+fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) -> Result<()> {
     let remote = config.ssh_host.is_some();
     if !remote {
-        config.executable = crate::acp::local_executable(&config.executable, &config.cwd);
+        config.executable = env::local_executable(&config.executable, &config.cwd);
         ensure!(config.cwd.is_dir(), "Рабочая папка недоступна");
-        let _ = tx.send(AgentEvent::Executable(
+        tx.send(AgentEvent::Executable(
             config.executable.to_string_lossy().into(),
         ));
     }
@@ -173,7 +166,7 @@ fn run(
                 AgentCommand::Shutdown => return Ok(()),
                 AgentCommand::Cancel => {
                     deferred.retain(|c| !matches!(c, AgentCommand::Prompt(_)));
-                    let _ = tx.send(AgentEvent::Completed("cancelled".into()));
+                    tx.send(AgentEvent::Completed("cancelled".into()));
                 }
                 command => deferred.push(command),
             }
@@ -182,7 +175,7 @@ fn run(
             match line {
                 Line::Out(line) => {
                     if let Some(path) = line.strip_prefix("QUASAR_AGY_EXECUTABLE=") {
-                        let _ = tx.send(AgentEvent::Executable(path.into()));
+                        tx.send(AgentEvent::Executable(path.into()));
                     } else {
                         text.push_str(&line);
                         text.push('\n');
@@ -216,11 +209,9 @@ fn run(
     if !["review", "policy"].contains(&config.mode.as_str()) {
         config.mode = "review".into();
     }
-    let _ = tx.send(AgentEvent::Config(config_values(
-        &catalog,
-        config.model.as_deref(),
-        &config.mode,
-    )));
+    tx.send(AgentEvent::Config(
+        catalog.config(config.model.as_deref(), &config.mode),
+    ));
     let mut deferred = deferred.into_iter();
     loop {
         let command = match deferred.next() {
@@ -245,14 +236,12 @@ fn run(
                 };
                 match result {
                     Ok(()) => {
-                        let _ = tx.send(AgentEvent::Config(config_values(
-                            &catalog,
-                            config.model.as_deref(),
-                            &config.mode,
-                        )));
+                        tx.send(AgentEvent::Config(
+                            catalog.config(config.model.as_deref(), &config.mode),
+                        ));
                     }
                     Err(error) => {
-                        let _ = tx.send(AgentEvent::ConfigError(error.to_string()));
+                        tx.send(AgentEvent::ConfigError(error.to_string()));
                     }
                 }
             }
@@ -260,11 +249,11 @@ fn run(
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => {
-                    let _ = tx.send(AgentEvent::Error(format!("{error:#}")));
+                    tx.send(AgentEvent::Error(format!("{error:#}")));
                 }
             },
             AgentCommand::Cancel => {
-                let _ = tx.send(AgentEvent::Completed("cancelled".into()));
+                tx.send(AgentEvent::Completed("cancelled".into()));
             }
             _ => {}
         }
@@ -290,7 +279,7 @@ fn turn(
     catalog: &Catalog,
     prompt: String,
     rx: &Receiver<AgentCommand>,
-    tx: &Sender<AgentEvent>,
+    tx: &EventSender,
 ) -> Result<bool> {
     let remote = config.ssh_host.is_some();
     let mut mailbox = if remote {
@@ -353,7 +342,7 @@ fn turn(
             match line {
                 Line::Out(line) => {
                     if let Some(path) = line.strip_prefix("QUASAR_AGY_EXECUTABLE=") {
-                        let _ = tx.send(AgentEvent::Executable(path.into()));
+                        tx.send(AgentEvent::Executable(path.into()));
                         continue;
                     }
                     let value: Value =
@@ -389,7 +378,7 @@ fn turn(
                                 terminal_at = Some(Instant::now());
                             }
                             event => {
-                                let _ = tx.send(event);
+                                tx.send(event);
                             }
                         }
                     }
@@ -398,9 +387,9 @@ fn turn(
                         let session = decoder.session.clone().context("Нет ID init agy")?;
                         config.session_id = Some(session.clone());
                         ready = true;
-                        let _ = tx.send(AgentEvent::Ready {
+                        tx.send(AgentEvent::Ready {
                             session_id: session,
-                            config: config_values(catalog, config.model.as_deref(), &config.mode),
+                            config: catalog.config(config.model.as_deref(), &config.mode),
                         });
                     }
                 }
@@ -446,9 +435,22 @@ fn turn(
                         )?;
                         record_mediated(&mut mediated, &payload);
                     } else {
-                        let _ = tx.send(AgentEvent::Permission(PermissionRequest {
-                            id: json!(id), tool: json!({"title":name,"rawInput":tool["args"]}),
-                            options: vec![json!({"optionId":"allow_once","name":"Разрешить один раз","kind":"allow_once"}),json!({"optionId":"reject_once","name":"Отклонить","kind":"reject_once"})],
+                        tx.send(AgentEvent::Permission(PermissionRequest {
+                            id: id.clone(),
+                            title: name.to_owned(),
+                            raw_input: tool["args"].clone(),
+                            options: vec![
+                                PermissionOption {
+                                    id: "allow_once".into(),
+                                    name: "Разрешить один раз".into(),
+                                    is_primary: true,
+                                },
+                                PermissionOption {
+                                    id: "reject_once".into(),
+                                    name: "Отклонить".into(),
+                                    is_primary: false,
+                                },
+                            ],
                         }));
                         pending.insert(id, payload);
                     }
@@ -466,12 +468,11 @@ fn turn(
                     durable = true;
                 }
                 AgentCommand::Permission(id, option) => {
-                    if let Some(id) = id.as_str()
-                        && pending
-                            .get(id)
-                            .is_some_and(|p| p["hookEventName"] == "PreToolUse")
+                    if pending
+                        .get(&id)
+                        .is_some_and(|p| p["hookEventName"] == "PreToolUse")
                     {
-                        let payload = pending.remove(id).unwrap();
+                        let payload = pending.remove(&id).unwrap();
                         let decision = if option.as_deref() == Some("allow_once") {
                             "auto_approve"
                         } else {
@@ -480,7 +481,7 @@ fn turn(
                         reply(
                             &mut process,
                             &mut mailbox,
-                            id,
+                            &id,
                             &json!({"decision":decision,"reason":"Решение пользователя Quasar"}),
                         )?;
                         record_mediated(&mut mediated, &payload);
@@ -499,16 +500,16 @@ fn turn(
                         }
                     }
                     process.stop();
-                    let _ = tx.send(AgentEvent::Completed("cancelled".into()));
+                    tx.send(AgentEvent::Completed("cancelled".into()));
                     return Ok(matches!(command, AgentCommand::Shutdown));
                 }
                 AgentCommand::Configure(..) => {
-                    let _ = tx.send(AgentEvent::ConfigError(
+                    tx.send(AgentEvent::ConfigError(
                         "Дождитесь завершения текущего ответа".into(),
                     ));
                 }
                 AgentCommand::Prompt(_) => {
-                    let _ = tx.send(AgentEvent::ConfigError(
+                    tx.send(AgentEvent::ConfigError(
                         "В чате уже выполняется запрос".into(),
                     ));
                 }
@@ -565,7 +566,7 @@ fn turn(
                 );
             }
             // Publishing completion makes the UI writable, so do it only after transport teardown.
-            let _ = tx.send(terminal);
+            tx.send(terminal);
             break;
         }
         ensure!(

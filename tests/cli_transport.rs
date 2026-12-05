@@ -1,5 +1,4 @@
-use quasar::acp::{AgentEvent, Update};
-use quasar::cli::{AgentHandle, LaunchConfig};
+use quasar::cli::{AgentEvent, AgentHandle, LaunchConfig, Update};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -77,7 +76,7 @@ fn cli_permission_uses_ui_decision_and_rejects_stale_answers() {
         match next(&handle) {
             AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
             AgentEvent::Permission(p) => {
-                handle.answer_permission(serde_json::json!("stale"), Some("allow_once".into()));
+                handle.answer_permission("stale".into(), Some("allow_once".into()));
                 handle.answer_permission(p.id, Some("reject_once".into()));
             }
             AgentEvent::Update(Update::Text(t)) => text.push_str(&t),
@@ -177,7 +176,7 @@ fn retired_model_can_be_replaced_without_losing_the_chat() {
     loop {
         match next(&handle) {
             AgentEvent::Config(cfg) => {
-                assert_eq!(cfg[0]["currentValue"], "retired-model");
+                assert_eq!(cfg[0].current_value, "retired-model");
                 break;
             }
             AgentEvent::Error(e) => panic!("{e}"),

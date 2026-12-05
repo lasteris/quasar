@@ -515,7 +515,7 @@ impl Shell {
             .child(
                 div()
                     .px_5()
-                    .py_4()
+                    .py_3()
                     .border_t_1()
                     .border_color(rgb(colors.border))
                     .text_xs()
@@ -523,15 +523,23 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(if self.storage_failed {
-                        "Ошибка хранилища"
-                    } else if !self.loaded {
-                        "Открываем данные…"
-                    } else if self.dirty || self.revision > self.saved_revision {
-                        "Сохраняем…"
-                    } else {
-                        "Всё сохранено"
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(if self.storage_failed {
+                                "Ошибка хранилища"
+                            } else if !self.loaded {
+                                "Открываем данные…"
+                            } else if self.dirty || self.revision > self.saved_revision {
+                                "Сохраняем…"
+                            } else {
+                                "Всё сохранено"
+                            })
+                            .child(chat::version_badge("sidebar-version-badge", colors)),
+                    )
                     .when(!self.workspace.groups.is_empty(), |s| {
                         s.child("Перетащите проект в нужную группу")
                     }),

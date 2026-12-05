@@ -271,23 +271,22 @@ fn storage_recovers_when_an_initial_path_error_is_resolved() {
     ));
 }
 
-#[cfg(feature = "storage")]
 #[test]
 fn old_chat_records_load_without_the_custom_title_flag() {
     use quasar::model::Chat;
-    use surrealdb::types::{SurrealValue, Value};
     let mut ws = Workspace::default();
     let p = ws
         .add_remote_project("P", vec!["/srv/p".into()], None, "devbox")
         .unwrap();
     ws.add_chat(&p).unwrap();
     let original = ws.chats[0].clone();
-    let Value::Object(mut old_record) = original.clone().into_value() else {
-        panic!("expected object")
-    };
-    old_record.remove("title_is_custom");
+    let mut old_record = serde_json::to_value(&original).unwrap();
+    old_record
+        .as_object_mut()
+        .unwrap()
+        .remove("title_is_custom");
     assert_eq!(
-        Chat::from_value(Value::Object(old_record)).unwrap(),
+        serde_json::from_value::<Chat>(old_record).unwrap(),
         original
     );
 }

@@ -41,9 +41,9 @@ fn main() {
                 agent.session_persisted(session_id);
             }
             AgentEvent::Permission(p) => {
-                let allow = p.tool["title"] == "run_command"
-                    && p.tool["rawInput"]["CommandLine"] == "echo QUASAR_BRIDGE_OK";
-                println!("permission: {}, allow={allow}", p.tool["title"]);
+                let allow = p.title == "run_command"
+                    && p.raw_input["CommandLine"] == "echo QUASAR_BRIDGE_OK";
+                println!("permission: {}, allow={allow}", p.title);
                 agent.answer_permission(
                     p.id,
                     Some(if allow { "allow_once" } else { "reject_once" }.into()),

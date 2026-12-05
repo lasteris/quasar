@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TextView;
+use quasar::cli::ConfigOption;
 
 impl Shell {
     pub(super) fn render_chat(
@@ -333,28 +334,28 @@ impl Shell {
         for permission in permissions {
             let mut buttons = div().flex().flex_wrap().gap_2();
             for option in &permission.options {
-                let Some(option_id) = option["optionId"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                let label = option["name"].as_str().unwrap_or(&option_id).to_owned();
+                let option_id = option.id.clone();
+                let label = option.name.clone();
                 let request = permission.id.clone();
                 let chat_id = id.clone();
-                buttons = buttons.child(
-                    Button::new(SharedString::from(format!(
-                        "permission-{}-{option_id}",
-                        request
-                    )))
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = this.agents.get_mut(&chat_id) {
-                            if let Some(handle) = &live.handle {
-                                handle.answer_permission(request.clone(), Some(option_id.clone()));
-                            }
-                            live.permissions.retain(|p| p.id != request);
+                let mut button = Button::new(SharedString::from(format!(
+                    "permission-{}-{option_id}",
+                    request
+                )))
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(live) = this.agents.get_mut(&chat_id) {
+                        if let Some(handle) = &live.handle {
+                            handle.answer_permission(request.clone(), Some(option_id.clone()));
                         }
-                        cx.notify();
-                    })),
-                );
+                        live.permissions.retain(|p| p.id != request);
+                    }
+                    cx.notify();
+                }));
+                if option.is_primary {
+                    button = button.primary();
+                }
+                buttons = buttons.child(button);
             }
             let request = permission.id.clone();
             let chat_id = id.clone();
@@ -372,6 +373,10 @@ impl Shell {
                         cx.notify();
                     })),
             );
+            let detail_json = serde_json::json!({
+                "title": permission.title,
+                "rawInput": permission.raw_input,
+            });
             pane = pane.child(
                 div()
                     .mx_6()
@@ -384,11 +389,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Агент запрашивает разрешение"),
-                    )
+                    .child(div().font_weight(FontWeight::MEDIUM).child(format!(
+                        "Агент запрашивает разрешение: {}",
+                        permission.title
+                    )))
                     .child(
                         div()
                             .id(SharedString::from(format!(
@@ -401,8 +405,7 @@ impl Shell {
                                 SharedString::from(format!("permission-text-{}", permission.id)),
                                 format!(
                                     "```json\n{}\n```",
-                                    serde_json::to_string_pretty(&permission.tool)
-                                        .unwrap_or_default()
+                                    serde_json::to_string_pretty(&detail_json).unwrap_or_default()
                                 ),
                             )),
                     )
@@ -424,30 +427,19 @@ impl Shell {
             .items_center()
             .justify_end()
             .gap_1();
-        for option in config {
-            let Some(config_id) = option["id"].as_str().map(str::to_owned) else {
-                continue;
-            };
-            let category = option["category"].as_str().unwrap_or(&config_id).to_owned();
-            let current_value = option["currentValue"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let choices: Vec<Value> = option["options"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .flat_map(|o| o["options"].as_array().cloned().unwrap_or_else(|| vec![o]))
-                .collect();
-            if choices.is_empty() {
+        for control in config {
+            if control.options.is_empty() {
                 continue;
             }
+            let config_id = control.id;
+            let category = control.category;
+            let current_value = control.current_value;
+            let choices = control.options;
             let current = choices
                 .iter()
-                .find(|o| o["value"] == current_value)
+                .find(|o| o.value == current_value)
                 .map(|choice| config_label(&category, choice))
-                .unwrap_or(current_value.clone());
+                .unwrap_or_else(|| current_value.clone());
             let chat_id = id.clone();
             let owner = cx.entity().downgrade();
             let menu_category = category.clone();
@@ -469,9 +461,7 @@ impl Shell {
                         menu = menu.check_side(component::Side::Right);
                     }
                     for choice in &choices {
-                        let Some(value) = choice["value"].as_str().map(str::to_owned) else {
-                            continue;
-                        };
+                        let value = choice.value.clone();
                         let owner = owner.clone();
                         let chat_id = chat_id.clone();
                         let config_id = config_id.clone();
@@ -600,9 +590,16 @@ impl Shell {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .text_xs()
                     .text_color(rgb(colors.muted))
-                    .child("Enter — отправить · Shift+Enter — новая строка"),
+                    .child("Enter — отправить · Shift+Enter — новая строка")
+                    .when(self.workspace.sidebar_hidden, |row| {
+                        row.child(version_badge("chat-version-badge", colors))
+                    }),
             );
         pane.child(footer).into_any_element()
     }
@@ -647,8 +644,8 @@ fn permission_menu_item(value: &str, label: String) -> PopupMenuItem {
     .icon(permission_icon(value))
 }
 
-fn config_label(category: &str, choice: &Value) -> String {
-    let value = choice["value"].as_str().unwrap_or_default();
+fn config_label(category: &str, choice: &ConfigOption) -> String {
+    let value = choice.value.as_str();
     let translated = match (category, value) {
         ("thought_level", "low") => Some("Низкое"),
         ("thought_level", "medium") => Some("Среднее"),
@@ -660,7 +657,20 @@ fn config_label(category: &str, choice: &Value) -> String {
         ("mode", "plan") => Some("Планирование"),
         _ => None,
     };
-    translated
-        .unwrap_or_else(|| choice["name"].as_str().unwrap_or(value))
-        .into()
+    translated.unwrap_or(&choice.name).into()
+}
+
+pub(super) fn version_badge(id: &'static str, colors: Palette) -> AnyElement {
+    let full = format!("v{} ({})", quasar::APP_VERSION, quasar::BUILD_VERSION);
+    let tooltip = format!("Версия Quasar: {full} — нажмите, чтобы скопировать");
+    Button::new(id)
+        .label(quasar::BUILD_VERSION)
+        .ghost()
+        .small()
+        .text_color(rgb(colors.muted))
+        .tooltip(tooltip)
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+        })
+        .into_any_element()
 }

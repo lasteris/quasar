@@ -1,25 +1,25 @@
-use crate::model::{Chat, Group, Message, Project, Workspace};
+use crate::{
+    cli::Wakeup,
+    model::{Chat, Group, Message, Project, Workspace},
+};
 use anyhow::{Context, Result, ensure};
+use redb::{Database, ReadableTable, TableDefinition};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::Duration,
 };
-use surrealdb::{
-    Surreal,
-    engine::local::{Db, SurrealKv},
-    opt::SyncMode,
-    types::SurrealValue,
-};
-use tokio::runtime::Runtime;
 
-// SurrealDB recommends 10 MiB, doubled for debug. Match this on the owning
-// thread as Runtime::block_on polls its root future on that caller.
-const DATABASE_STACK: usize = 20 * 1024 * 1024;
+const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("q_meta");
+const GROUP_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("q_group");
+const PROJECT_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("q_project");
+const CHAT_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("q_chat");
+const MESSAGE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("q_message");
 
-#[derive(Debug, Clone, SurrealValue)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Metadata {
     version: i64,
     selected_chat: Option<String>,
@@ -32,54 +32,74 @@ struct Metadata {
 }
 
 pub struct Store {
-    db: Surreal<Db>,
-    runtime: Runtime,
+    db: Database,
     last: Workspace,
 }
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         std::fs::create_dir_all(path).context("Не удалось создать каталог базы")?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_stack_size(DATABASE_STACK)
-            .enable_all()
-            .build()?;
-        let db = runtime.block_on(async {
-            let db = Surreal::new::<SurrealKv>(path.to_string_lossy().as_ref()).sync(SyncMode::Every).await?;
-            db.use_ns("quasar").use_db("workspace").await?;
-            db.query("DEFINE TABLE IF NOT EXISTS q_meta SCHEMALESS; DEFINE TABLE IF NOT EXISTS q_group SCHEMALESS; DEFINE TABLE IF NOT EXISTS q_project SCHEMALESS; DEFINE TABLE IF NOT EXISTS q_chat SCHEMALESS; DEFINE TABLE IF NOT EXISTS q_message SCHEMALESS;").await?.check()?;
-            Ok::<_,anyhow::Error>(db)
-        }).context("Не удалось открыть SurrealDB. Возможно, уже запущен другой экземпляр Quasar")?;
+        let file = path.join("quasar.redb");
+        let db = Database::create(&file)
+            .context("Не удалось открыть redb. Возможно, уже запущен другой экземпляр Quasar")?;
+        let tx = db.begin_write()?;
+        {
+            let _ = tx.open_table(META_TABLE)?;
+            let _ = tx.open_table(GROUP_TABLE)?;
+            let _ = tx.open_table(PROJECT_TABLE)?;
+            let _ = tx.open_table(CHAT_TABLE)?;
+            let _ = tx.open_table(MESSAGE_TABLE)?;
+        }
+        tx.commit()?;
         let mut store = Self {
             db,
-            runtime,
             last: Workspace::default(),
         };
         store.last = store.load()?;
         Ok(store)
     }
+
     pub fn load(&self) -> Result<Workspace> {
-        self.runtime.block_on(async {
-            let mut result = self.db.query("SELECT VALUE data FROM q_meta:workspace; SELECT VALUE data FROM q_group; SELECT VALUE data FROM q_project; SELECT VALUE data FROM q_chat; SELECT VALUE data FROM q_message;").await?.check()?;
-            let mut meta:Vec<Metadata> = result.take(0)?;
-            let mut ws = Workspace {groups:result.take::<Vec<Group>>(1)?,projects:result.take::<Vec<Project>>(2)?,
-                chats:result.take::<Vec<Chat>>(3)?,messages:result.take::<Vec<Message>>(4)?,selected_chat:None,sidebar_hidden:false,light_theme:false};
-            if let Some(meta) = meta.pop() {
-                ensure!(meta.version == 1,"Неизвестная версия базы: {}",meta.version);
-                restore_order(&mut ws.groups,&meta.groups,|v|&v.id)?;
-                restore_order(&mut ws.projects,&meta.projects,|v|&v.id)?;
-                restore_order(&mut ws.chats,&meta.chats,|v|&v.id)?;
-                restore_order(&mut ws.messages,&meta.messages,|v|&v.id)?;
-                ws.selected_chat = meta.selected_chat;
-                ws.sidebar_hidden = meta.sidebar_hidden.unwrap_or(false);
-                ws.light_theme = meta.light_theme.unwrap_or(false);
-            } else {
-                ensure!(ws == Workspace::default(),"Метаданные базы отсутствуют; восстановите резервную копию");
+        let tx = self.db.begin_read()?;
+        let meta = {
+            let table = tx.open_table(META_TABLE)?;
+            match table.get("workspace")? {
+                Some(bytes) => Some(serde_json::from_slice::<Metadata>(bytes.value())?),
+                None => None,
             }
-            ws.validate()?;
-            Ok(ws)
-        })
+        };
+        let mut ws = Workspace {
+            groups: read_table::<Group>(&tx, GROUP_TABLE)?,
+            projects: read_table::<Project>(&tx, PROJECT_TABLE)?,
+            chats: read_table::<Chat>(&tx, CHAT_TABLE)?,
+            messages: read_table::<Message>(&tx, MESSAGE_TABLE)?,
+            selected_chat: None,
+            sidebar_hidden: false,
+            light_theme: false,
+        };
+        if let Some(meta) = meta {
+            ensure!(
+                meta.version == 1,
+                "Неизвестная версия базы: {}",
+                meta.version
+            );
+            restore_order(&mut ws.groups, &meta.groups, |v| &v.id)?;
+            restore_order(&mut ws.projects, &meta.projects, |v| &v.id)?;
+            restore_order(&mut ws.chats, &meta.chats, |v| &v.id)?;
+            restore_order(&mut ws.messages, &meta.messages, |v| &v.id)?;
+            ws.selected_chat = meta.selected_chat;
+            ws.sidebar_hidden = meta.sidebar_hidden.unwrap_or(false);
+            ws.light_theme = meta.light_theme.unwrap_or(false);
+        } else {
+            ensure!(
+                ws == Workspace::default(),
+                "Метаданные базы отсутствуют; восстановите резервную копию"
+            );
+        }
+        ws.validate()?;
+        Ok(ws)
     }
+
     pub fn save(&mut self, ws: &Workspace) -> Result<()> {
         ws.validate()?;
         let (groups, removed_groups) = changes(&self.last.groups, &ws.groups, |v| &v.id);
@@ -96,52 +116,64 @@ impl Store {
             chats: ws.chats.iter().map(|v| v.id.clone()).collect(),
             messages: ws.messages.iter().map(|v| v.id.clone()).collect(),
         };
-        self.runtime.block_on(async {
-            self.db
-                .query(
-                    r#"
-                BEGIN TRANSACTION;
-                FOR $row IN $groups { UPSERT type::record('q_group',$row.id) SET data = $row; };
-                FOR $row IN $projects { UPSERT type::record('q_project',$row.id) SET data = $row; };
-                FOR $row IN $chats { UPSERT type::record('q_chat',$row.id) SET data = $row; };
-                FOR $row IN $messages { UPSERT type::record('q_message',$row.id) SET data = $row; };
-                DELETE q_group WHERE data.id IN $removed_groups;
-                DELETE q_project WHERE data.id IN $removed_projects;
-                DELETE q_chat WHERE data.id IN $removed_chats;
-                DELETE q_message WHERE data.id IN $removed_messages;
-                UPSERT q_meta:workspace SET data = $meta;
-                COMMIT TRANSACTION;
-            "#,
-                )
-                .bind(("groups", groups))
-                .bind(("projects", projects))
-                .bind(("chats", chats))
-                .bind(("messages", messages))
-                .bind(("removed_groups", removed_groups))
-                .bind(("removed_projects", removed_projects))
-                .bind(("removed_chats", removed_chats))
-                .bind(("removed_messages", removed_messages))
-                .bind(("meta", meta))
-                .await?
-                .check()?;
-            Ok::<_, anyhow::Error>(())
-        })?;
+        let meta_bytes = serde_json::to_vec(&meta)?;
+
+        let tx = self.db.begin_write()?;
+        apply_changes(&tx, GROUP_TABLE, &groups, &removed_groups, |v| &v.id)?;
+        apply_changes(&tx, PROJECT_TABLE, &projects, &removed_projects, |v| &v.id)?;
+        apply_changes(&tx, CHAT_TABLE, &chats, &removed_chats, |v| &v.id)?;
+        apply_changes(&tx, MESSAGE_TABLE, &messages, &removed_messages, |v| &v.id)?;
+        {
+            let mut table = tx.open_table(META_TABLE)?;
+            table.insert("workspace", meta_bytes.as_slice())?;
+        }
+        tx.commit()?;
         self.last = ws.clone();
         Ok(())
     }
 }
-impl Drop for Store {
-    fn drop(&mut self) {
-        let _ = self.runtime.block_on(self.db.shutdown());
+
+fn read_table<T: DeserializeOwned>(
+    tx: &redb::ReadTransaction,
+    def: TableDefinition<&str, &[u8]>,
+) -> Result<Vec<T>> {
+    let table = tx.open_table(def)?;
+    let mut rows = Vec::new();
+    for entry in table.iter()? {
+        let (_, value) = entry?;
+        rows.push(serde_json::from_slice(value.value())?);
     }
+    Ok(rows)
 }
+
+fn apply_changes<T: Serialize>(
+    tx: &redb::WriteTransaction,
+    def: TableDefinition<&str, &[u8]>,
+    updated: &[T],
+    removed: &[String],
+    id: impl Fn(&T) -> &str,
+) -> Result<()> {
+    if updated.is_empty() && removed.is_empty() {
+        return Ok(());
+    }
+    let mut table = tx.open_table(def)?;
+    for row in updated {
+        let bytes = serde_json::to_vec(row)?;
+        table.insert(id(row), bytes.as_slice())?;
+    }
+    for key in removed {
+        let _ = table.remove(key.as_str())?;
+    }
+    Ok(())
+}
+
 fn changes<T: Clone + PartialEq>(
     old: &[T],
     new: &[T],
     id: impl Fn(&T) -> &str,
 ) -> (Vec<T>, Vec<String>) {
     let old: HashMap<_, _> = old.iter().map(|v| (id(v), v)).collect();
-    let new_ids: std::collections::HashSet<_> = new.iter().map(&id).collect();
+    let new_ids: HashSet<_> = new.iter().map(&id).collect();
     (
         new.iter()
             .filter(|v| old.get(id(v)).is_none_or(|o| *o != *v))
@@ -153,6 +185,7 @@ fn changes<T: Clone + PartialEq>(
             .collect(),
     )
 }
+
 fn restore_order<T>(rows: &mut [T], order: &[String], id: impl Fn(&T) -> &str) -> Result<()> {
     let positions: HashMap<_, _> = order
         .iter()
@@ -174,31 +207,48 @@ pub enum StoreEvent {
     Saved(u64),
     Error(String),
 }
+
 enum StoreCommand {
     Save(u64, Workspace),
     Shutdown,
 }
+
 pub struct StoreHandle {
     commands: Sender<StoreCommand>,
     pub events: Receiver<StoreEvent>,
     worker: Option<JoinHandle<()>>,
 }
+
 impl StoreHandle {
     pub fn spawn(path: PathBuf) -> Self {
+        Self::spawn_with_wakeup(path, None)
+    }
+
+    pub fn spawn_with_wakeup(path: PathBuf, wakeup: Option<Wakeup>) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
+        let notify = |tx: &Sender<StoreEvent>, wakeup: &Option<Wakeup>, event: StoreEvent| {
+            let _ = tx.send(event);
+            if let Some(wakeup) = wakeup {
+                wakeup();
+            }
+        };
         let failure_tx = tx.clone();
+        let failure_wakeup = wakeup.clone();
         let worker = thread::Builder::new()
             .name("quasar-storage".into())
-            .stack_size(DATABASE_STACK)
             .spawn(move || {
                 let mut store = loop {
                     match Store::open(&path) {
                         Ok(store) => break store,
                         Err(error) => {
-                            let _ = tx.send(StoreEvent::Error(format!(
-                                "{error:#}. Повторное открытие через 5 секунд."
-                            )));
+                            notify(
+                                &tx,
+                                &wakeup,
+                                StoreEvent::Error(format!(
+                                    "{error:#}. Повторное открытие через 5 секунд."
+                                )),
+                            );
                             match rx.recv_timeout(Duration::from_secs(5)) {
                                 Ok(StoreCommand::Shutdown)
                                 | Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -207,7 +257,7 @@ impl StoreHandle {
                         }
                     }
                 };
-                let _ = tx.send(StoreEvent::Loaded(store.last.clone()));
+                notify(&tx, &wakeup, StoreEvent::Loaded(store.last.clone()));
                 while let Ok(command) = rx.recv() {
                     let StoreCommand::Save(mut revision, mut snapshot) = command else {
                         break;
@@ -229,7 +279,7 @@ impl StoreHandle {
                         Ok(()) => StoreEvent::Saved(revision),
                         Err(error) => StoreEvent::Error(format!("{error:#}")),
                     };
-                    let _ = tx.send(event);
+                    notify(&tx, &wakeup, event);
                     if shutdown {
                         break;
                     }
@@ -241,16 +291,22 @@ impl StoreHandle {
             worker: match worker {
                 Ok(worker) => Some(worker),
                 Err(error) => {
-                    let _ = failure_tx.send(StoreEvent::Error(error.to_string()));
+                    notify(
+                        &failure_tx,
+                        &failure_wakeup,
+                        StoreEvent::Error(error.to_string()),
+                    );
                     None
                 }
             },
         }
     }
+
     pub fn save(&self, revision: u64, workspace: Workspace) {
         let _ = self.commands.send(StoreCommand::Save(revision, workspace));
     }
 }
+
 impl Drop for StoreHandle {
     fn drop(&mut self) {
         let _ = self.commands.send(StoreCommand::Shutdown);

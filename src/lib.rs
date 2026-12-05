@@ -1,7 +1,8 @@
-//! Quasar's workspace model and Antigravity protocol adapter.
-pub mod acp;
+//! Quasar's workspace model, embedded storage, and Antigravity CLI adapter.
+pub mod cli;
 pub mod model;
 #[cfg(feature = "storage")]
 pub mod store;
 
-pub mod cli;
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_VERSION: &str = env!("QUASAR_BUILD_VERSION");

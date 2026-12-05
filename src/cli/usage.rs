@@ -217,7 +217,7 @@ pub fn fetch(target: UsageTarget) -> Result<QuotaSnapshot> {
     } else {
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let cwd = target.cwd.as_deref().unwrap_or(&fallback_cwd);
-        let executable = crate::acp::local_executable(&target.executable, cwd);
+        let executable = crate::cli::env::local_executable(&target.executable, cwd);
         let mut command = Command::new(&executable);
         command.args(&target.arguments).args(["usage", "--json"]);
         if cwd.is_dir() {

@@ -1,5 +1,8 @@
-use quasar::acp::{AgentEvent, Update};
-use quasar::cli::protocol::{Catalog, Decoder};
+use quasar::cli::{
+    AgentEvent, Update,
+    protocol::{Catalog, Decoder},
+    ssh_arguments,
+};
 use serde_json::json;
 
 #[test]
@@ -24,8 +27,19 @@ fn catalog_groups_real_cli_model_levels_without_losing_slugs() {
         .unwrap();
     assert_eq!(selected.as_deref(), Some("gemini-4-neon-low"));
     let cfg = catalog.config(selected.as_deref(), "review");
-    assert_eq!(cfg[0]["currentValue"], "gemini-4-neon");
-    assert_eq!(cfg[1]["currentValue"], "low");
+    assert_eq!(cfg[0].current_value, "gemini-4-neon");
+    assert_eq!(cfg[1].current_value, "low");
+}
+
+#[test]
+fn ssh_arguments_quotes_remote_paths_and_rejects_option_injection() {
+    assert!(ssh_arguments("-oProxyCommand=evil", "/srv/app").is_err());
+    assert!(ssh_arguments("host with spaces", "/srv/app").is_err());
+    assert!(ssh_arguments("devbox", "relative/path").is_err());
+    let args = ssh_arguments("devbox", "/srv/my 'app'").unwrap();
+    assert!(args.iter().any(|a| a == "BatchMode=yes"));
+    assert!(args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+    assert!(args.iter().any(|a| a == "devbox"));
 }
 #[test]
 fn stream_keeps_unicode_and_does_not_duplicate_final_response() {

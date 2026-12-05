@@ -83,12 +83,14 @@ impl Shell {
         };
         let (tx, rx) = mpsc::channel();
         self.folder_rx = Some((editor.name.entity_id(), rx));
+        let wakeup = self.wakeup.clone();
         std::thread::spawn(move || {
             let _ = tx.send(
                 rfd::FileDialog::new()
                     .set_title("Добавить папки в Quasar")
                     .pick_folders(),
             );
+            wakeup();
         });
         cx.notify();
     }
