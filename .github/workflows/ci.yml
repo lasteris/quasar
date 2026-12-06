@@ -16,9 +16,12 @@ jobs:
           python-version: '3.x'
       - uses: Swatinem/rust-cache@v2
       - run: python tests/test_remote_relay.py
+      - run: cargo test --no-default-features --locked
       - run: ./scripts/build.ps1 -Check
-      - run: ./scripts/build.ps1
+      - run: ./scripts/build.ps1 -Release
       - uses: actions/upload-artifact@v4
         with:
           name: Quasar-Windows
-          path: target/debug/quasar.exe
+          path: |
+            target/release/quasar.exe
+            target/release/quasar-hook.exe

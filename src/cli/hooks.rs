@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -72,13 +72,46 @@ pub fn entry(directory: &Path) {
 }
 
 pub struct Mailbox {
-    directory: TempDir,
+    path: PathBuf,
+    _temp: Option<TempDir>,
     seen: HashSet<String>,
     pending: HashSet<String>,
+    last_heartbeat: Option<Instant>,
 }
 impl Mailbox {
     pub fn create(hook_executable: &Path) -> Result<Self> {
         let directory = tempfile::Builder::new().prefix("quasar-cli-").tempdir()?;
+        let path = directory.path().to_path_buf();
+        Self::initialize(&path, hook_executable)?;
+        Ok(Self {
+            path,
+            _temp: Some(directory),
+            seen: HashSet::new(),
+            pending: HashSet::new(),
+            last_heartbeat: Some(Instant::now()),
+        })
+    }
+    pub fn open(directory: PathBuf, hook_executable: &Path) -> Result<Self> {
+        fs::create_dir_all(&directory)?;
+        if let Ok(entries) = fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                if matches!(ext, "request" | "response") || ext.starts_with("tmp-") {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        Self::initialize(&directory, hook_executable)?;
+        Ok(Self {
+            path: directory,
+            _temp: None,
+            seen: HashSet::new(),
+            pending: HashSet::new(),
+            last_heartbeat: Some(Instant::now()),
+        })
+    }
+    fn initialize(directory: &Path, hook_executable: &Path) -> Result<()> {
         let quote = |path: &Path| -> Result<String> {
             let path = path.to_string_lossy();
             ensure!(
@@ -90,50 +123,72 @@ impl Mailbox {
         let command = format!(
             "{} --quasar-cli-hook {}",
             quote(hook_executable)?,
-            quote(directory.path())?
+            quote(directory)?
         );
-        fs::create_dir(directory.path().join(".agents"))?;
+        fs::create_dir_all(directory.join(".agents"))?;
         fs::write(
-            directory.path().join(".agents/hooks.json"),
+            directory.join(".agents/hooks.json"),
             serde_json::to_vec(&json!({"quasar-interface":{
                 "PreInvocation":[{"type":"command","command":command,"timeout":300}],
                 "PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":command,"timeout":300}]}]
             }}))?,
         )?;
-        fs::write(directory.path().join("alive"), b"alive")?;
-        Ok(Self {
-            directory,
-            seen: HashSet::new(),
-            pending: HashSet::new(),
-        })
+        fs::write(directory.join("alive"), b"alive")?;
+        Ok(())
     }
     pub fn path(&self) -> &Path {
-        self.directory.path()
+        &self.path
     }
-    pub fn heartbeat(&self) -> Result<()> {
+    pub fn heartbeat(&mut self) -> Result<()> {
         fs::OpenOptions::new()
             .write(true)
             .open(self.path().join("alive"))?
             .set_modified(SystemTime::now())?;
+        self.last_heartbeat = Some(Instant::now());
         Ok(())
     }
+    pub fn heartbeat_if_due(&mut self) -> Result<()> {
+        if self
+            .last_heartbeat
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(800))
+        {
+            return Ok(());
+        }
+        self.heartbeat()
+    }
     pub fn requests(&mut self) -> Result<Vec<(String, Value)>> {
+        if self.seen.len() > 2048 {
+            self.seen.retain(|id| self.pending.contains(id));
+        }
         let mut requests = Vec::new();
         for entry in fs::read_dir(self.path())? {
             let path: PathBuf = entry?.path();
             if path.extension().and_then(|s| s.to_str()) != Some("request") {
                 continue;
             }
-            let id = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .context("Некорректный запрос hook")?
-                .to_owned();
-            ensure!(Uuid::parse_str(&id).is_ok(), "Некорректный ID hook");
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            if Uuid::parse_str(&id).is_err() {
+                crate::diagnostics::log_warn(
+                    "hooks",
+                    &format!("Игнорируем некорректный файл запроса hook: {id}"),
+                );
+                continue;
+            }
             if self.seen.contains(&id) {
                 continue;
             }
-            let payload = serde_json::from_slice(&fs::read(path)?)?;
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(payload) = serde_json::from_slice(&bytes) else {
+                crate::diagnostics::log_warn(
+                    "hooks",
+                    &format!("Игнорируем повреждённый JSON в запросе hook: {id}"),
+                );
+                continue;
+            };
             self.seen.insert(id.clone());
             self.pending.insert(id.clone());
             requests.push((id, payload));
@@ -154,5 +209,11 @@ impl Mailbox {
 impl Drop for Mailbox {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.path().join("alive"));
+    }
+}
+
+pub fn cleanup_hook_dir(directory: &Path) {
+    if directory.is_dir() {
+        let _ = fs::remove_dir_all(directory);
     }
 }

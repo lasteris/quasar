@@ -64,6 +64,35 @@ pub fn validate_ssh_target(host: &str, cwd: &str, folders: &[String]) -> Result<
     Ok(())
 }
 
+pub fn ssh_base_options(connect_timeout: u32) -> Vec<String> {
+    #[allow(unused_mut)]
+    let mut args = vec![
+        "-T".into(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        format!("ConnectTimeout={connect_timeout}"),
+        "-o".into(),
+        "ServerAliveInterval=5".into(),
+        "-o".into(),
+        "ServerAliveCountMax=2".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
+    ];
+    #[cfg(unix)]
+    {
+        args.extend([
+            "-o".into(),
+            "ControlMaster=auto".into(),
+            "-o".into(),
+            "ControlPersist=120".into(),
+            "-o".into(),
+            "ControlPath=~/.ssh/quasar-cm-%r@%h:%p".into(),
+        ]);
+    }
+    args
+}
+
 pub fn ssh_arguments(host: &str, cwd: &str) -> Result<Vec<String>> {
     validate_ssh_target(host, cwd, &[])?;
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\"'\"'"));
@@ -72,19 +101,8 @@ pub fn ssh_arguments(host: &str, cwd: &str) -> Result<Vec<String>> {
         quote(cwd),
         quote(include_str!("remote.py"))
     );
-    Ok(vec![
-        "-T".into(),
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=15".into(),
-        "-o".into(),
-        "ServerAliveInterval=5".into(),
-        "-o".into(),
-        "ServerAliveCountMax=2".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=yes".into(),
-        host.into(),
-        format!("sh -lc {}", quote(&script)),
-    ])
+    let mut args = ssh_base_options(15);
+    args.push(host.into());
+    args.push(format!("sh -lc {}", quote(&script)));
+    Ok(args)
 }

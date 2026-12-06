@@ -3,6 +3,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Text(String),
+    Thinking(String),
     Title(String),
     Tool {
         id: String,

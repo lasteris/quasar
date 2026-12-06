@@ -26,22 +26,77 @@ fn posix_quote(s: &str) -> String {
 }
 
 fn run_ssh_capture(host: &str, remote_cmd: &str) -> Option<String> {
+    let mut args = quasar::cli::env::ssh_base_options(6);
+    args.push(host.to_owned());
+    args.push(remote_cmd.to_owned());
     background_command("ssh")
-        .args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ConnectTimeout=6",
-            host,
-            remote_cmd,
-        ])
+        .args(&args)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
+}
+
+pub(super) fn open_logs_folder() {
+    let dir = quasar::diagnostics::logs_directory();
+    let _ = std::fs::create_dir_all(&dir);
+    open_in_explorer(&dir.to_string_lossy());
+}
+
+pub(super) fn run_git_file_action(
+    folder: &str,
+    ssh_host: Option<&str>,
+    action: &str,
+    file_path: &str,
+) -> std::result::Result<(), String> {
+    if let Some(host) = ssh_host {
+        let cmd = match action {
+            "stage" => format!(
+                "git -C {} add -- {}",
+                posix_quote(folder),
+                posix_quote(file_path)
+            ),
+            "unstage" => format!(
+                "git -C {} reset HEAD -- {}",
+                posix_quote(folder),
+                posix_quote(file_path)
+            ),
+            "discard" => format!(
+                "git -C {} checkout -- {}",
+                posix_quote(folder),
+                posix_quote(file_path)
+            ),
+            _ => return Err("Неизвестное действие git".into()),
+        };
+        let mut args = quasar::cli::env::ssh_base_options(10);
+        args.push(host.to_owned());
+        args.push(cmd);
+        let out = background_command("ssh")
+            .args(&args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        }
+    } else {
+        let args: Vec<&str> = match action {
+            "stage" => vec!["-C", folder, "add", "--", file_path],
+            "unstage" => vec!["-C", folder, "reset", "HEAD", "--", file_path],
+            "discard" => vec!["-C", folder, "checkout", "--", file_path],
+            _ => return Err("Неизвестное действие git".into()),
+        };
+        let out = background_command("git")
+            .args(&args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        }
+    }
 }
 
 pub(super) fn git_cache_key(ssh_host: Option<&str>, folder: &str) -> String {
@@ -105,6 +160,41 @@ pub(super) fn open_in_editor(folder: &str, editor_cmd: &str) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = Command::new(editor).arg(folder).spawn();
+    }
+}
+
+pub(super) fn open_file_in_editor(folder: &str, file_path: &str, editor_cmd: &str) {
+    let target = if Path::new(file_path).is_absolute() || folder.is_empty() {
+        file_path.to_owned()
+    } else {
+        Path::new(folder)
+            .join(file_path)
+            .to_string_lossy()
+            .into_owned()
+    };
+    open_in_editor(&target, editor_cmd);
+}
+
+pub(super) fn play_question_sound(enabled: bool) {
+    if !enabled {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(u_type: u32) -> i32;
+        }
+        // MB_ICONASTERISK (0x40) reliably maps to an assigned sound in default Windows schemes.
+        const MB_ICONASTERISK: u32 = 0x0000_0040;
+        // SAFETY: MessageBeep is a standard Win32 API that accepts a constant sound type flag.
+        unsafe {
+            MessageBeep(MB_ICONASTERISK);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
     }
 }
 
@@ -173,7 +263,7 @@ pub(super) fn fetch_git_diff_blocking(
     };
     let files = parse_git_changed_files(&status_out);
 
-    let raw_diff = if let Some(host) = ssh_host {
+    let mut raw_diff = if let Some(host) = ssh_host {
         let filter_arg = file_filter
             .map(|f| format!(" -- {}", posix_quote(f)))
             .unwrap_or_default();
@@ -209,6 +299,43 @@ pub(super) fn fetch_git_diff_blocking(
                 .unwrap_or_default()
         })
     };
+
+    // Show contents of untracked (`??`) files when selected individually.
+    if raw_diff.trim().is_empty()
+        && let Some(file) = file_filter
+        && files
+            .iter()
+            .any(|f| f.path == file && f.status.contains('?'))
+    {
+        let content = if let Some(host) = ssh_host {
+            let cmd = format!(
+                "head -c 40000 {}/{} 2>/dev/null",
+                posix_quote(folder),
+                posix_quote(file)
+            );
+            run_ssh_capture(host, &cmd)
+        } else {
+            std::fs::read(Path::new(folder).join(file))
+                .ok()
+                .map(|bytes| {
+                    let slice = if bytes.len() > 40_000 {
+                        &bytes[..40_000]
+                    } else {
+                        &bytes[..]
+                    };
+                    String::from_utf8_lossy(slice).into_owned()
+                })
+        };
+        if let Some(text) = content {
+            let mut synthetic = format!("--- /dev/null\n+++ b/{file}\n");
+            for line in text.lines() {
+                synthetic.push('+');
+                synthetic.push_str(line);
+                synthetic.push('\n');
+            }
+            raw_diff = synthetic;
+        }
+    }
 
     const MAX_CHARS: usize = 40_000;
     let diff = if raw_diff.chars().count() > MAX_CHARS {
@@ -389,6 +516,17 @@ impl Shell {
             wakeup();
         });
         cx.notify();
+    }
+
+    pub(super) fn invalidate_chat_caches(&mut self, chat_id: &str) {
+        if let Some(chat) = self.workspace.chats.iter().find(|c| c.id == chat_id) {
+            if let Some(folder) = chat.folders.first() {
+                let key = git_cache_key(chat.ssh_host.as_deref(), folder);
+                self.git_status_cache.remove(&key);
+            }
+            let file_key = Self::file_index_cache_key(chat.ssh_host.as_deref(), &chat.folders);
+            self.file_index_cache.remove(&file_key);
+        }
     }
 
     pub(super) fn current_git_status(

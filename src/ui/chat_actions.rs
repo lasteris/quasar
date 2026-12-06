@@ -48,6 +48,8 @@ impl Shell {
             return false;
         }
         self.agents.retire(id);
+        quasar::cli::hooks::cleanup_hook_dir(&hook_directory(id));
+        self.invalidate_display_cache();
         if self
             .send_requested
             .as_ref()
@@ -151,6 +153,8 @@ impl Shell {
             cx.notify();
             return;
         }
+        self.agents.retire(chat_id);
+        self.invalidate_display_cache();
         self.sync_scroller(true, true, cx);
         self.submit_captured(
             Submission {
@@ -182,6 +186,8 @@ impl Shell {
             cx.notify();
             return;
         }
+        self.agents.retire(chat_id);
+        self.invalidate_display_cache();
         if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.draft = text.to_owned();
         }
@@ -300,8 +306,10 @@ impl Shell {
         };
         for cid in &removed_chats {
             self.agents.retire(cid);
+            quasar::cli::hooks::cleanup_hook_dir(&hook_directory(cid));
             self.recent_chats.retain(|r| r != cid);
         }
+        self.invalidate_display_cache();
         if let Some(next) = self.workspace.selected_chat.clone() {
             self.select_chat(&next, window, cx);
         } else {

@@ -18,6 +18,15 @@ pub struct Palette {
     pub error_bg: u32,
     pub error_text: u32,
     pub warning: u32,
+    pub green: u32,
+    pub green_bg: u32,
+    pub cyan: u32,
+    pub cyan_bg: u32,
+    pub blue: u32,
+    pub purple: u32,
+    pub purple_bg: u32,
+    pub amber_bg: u32,
+    pub emerald: u32,
 }
 
 const GRAPHITE: Palette = Palette {
@@ -31,8 +40,17 @@ const GRAPHITE: Palette = Palette {
     on_accent: 0x1b1b1b,
     selected: 0x303030,
     error_bg: 0x48292d,
-    error_text: 0xffaaaa,
-    warning: 0xe5a93c,
+    error_text: 0xff8a8a,
+    warning: 0xf5b942,
+    green: 0x4ade80,
+    green_bg: 0x1a3326,
+    cyan: 0x38bdf8,
+    cyan_bg: 0x182d38,
+    blue: 0x60a5fa,
+    purple: 0xc084fc,
+    purple_bg: 0x2c213a,
+    amber_bg: 0x362a18,
+    emerald: 0x34d399,
 };
 const PAPER: Palette = Palette {
     bg: 0xf6f3ed,
@@ -45,8 +63,17 @@ const PAPER: Palette = Palette {
     on_accent: 0xfffdf9,
     selected: 0xd9e3d9,
     error_bg: 0xfbe9e7,
-    error_text: 0x9e2525,
-    warning: 0xb7791f,
+    error_text: 0xb91c1c,
+    warning: 0xb45309,
+    green: 0x15803d,
+    green_bg: 0xe4f5ea,
+    cyan: 0x0e7490,
+    cyan_bg: 0xe2f2f8,
+    blue: 0x1d4ed8,
+    purple: 0x7c3aed,
+    purple_bg: 0xf1e8fe,
+    amber_bg: 0xfdf2d6,
+    emerald: 0x0f766e,
 };
 
 struct UiFont(SharedString);

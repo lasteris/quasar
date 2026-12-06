@@ -188,9 +188,28 @@ impl Decoder {
                 }
                 match step["step_type"].as_str().unwrap_or("") {
                     "agent_response" => {
+                        if let Some(thinking) = step["thinking_delta"]
+                            .as_str()
+                            .or_else(|| step["thought_delta"].as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            events.push(AgentEvent::Update(Update::Thinking(thinking.into())));
+                        }
                         if let Some(text) = step["text_delta"].as_str() {
                             self.text.push_str(text);
                             events.push(AgentEvent::Update(Update::Text(text.into())));
+                        }
+                    }
+                    "thinking" | "thought" | "reasoning" | "planner_thought" => {
+                        if let Some(thinking) = step["text_delta"]
+                            .as_str()
+                            .or_else(|| step["thinking_delta"].as_str())
+                            .or_else(|| step["thought_delta"].as_str())
+                            .or_else(|| step["text"].as_str())
+                            .or_else(|| step["thought"].as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            events.push(AgentEvent::Update(Update::Thinking(thinking.into())));
                         }
                     }
                     "tool" => events.push(AgentEvent::Update(Update::Tool {
@@ -216,6 +235,33 @@ impl Decoder {
                             .or_else(|| step.get("subagent_info"))
                             .cloned(),
                     })),
+                    "subagent" => {
+                        let sub = step.get("subagent_info").or_else(|| step.get("tool_info"));
+                        let role = sub
+                            .and_then(|v| {
+                                v.get("role")
+                                    .or_else(|| v.get("name"))
+                                    .or_else(|| v.get("type_name"))
+                            })
+                            .and_then(Value::as_str)
+                            .or_else(|| step["tool_name"].as_str())
+                            .unwrap_or("Subagent");
+                        events.push(AgentEvent::Update(Update::Tool {
+                            id: format!("subagent-{}", step["step_index"]),
+                            title: Some(format!("subagent: {role}")),
+                            status: Some(
+                                if sub.is_some_and(|v| !v["error"].is_null()) {
+                                    "failed"
+                                } else if step["state"] == "DONE" {
+                                    "complete"
+                                } else {
+                                    "in_progress"
+                                }
+                                .into(),
+                            ),
+                            content: sub.cloned(),
+                        }));
+                    }
                     _ => {}
                 }
             }

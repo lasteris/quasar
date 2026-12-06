@@ -68,6 +68,38 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn run_git_action(
+        &mut self,
+        action: &'static str,
+        file_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.git_panel.folder.clone();
+        let host = self.git_panel.ssh_host.clone();
+        if folder.is_empty() {
+            return;
+        }
+        let cache_key = workspace_tools::git_cache_key(host.as_deref(), &folder);
+        self.git_status_cache.remove(&cache_key);
+        self.git_panel.loading = true;
+        let filter = self.git_panel.selected_file.clone();
+        let (tx, rx) = mpsc::channel();
+        self.git_panel.rx = Some(rx);
+        let wakeup = self.wakeup.clone();
+        std::thread::spawn(move || {
+            let _ =
+                workspace_tools::run_git_file_action(&folder, host.as_deref(), action, &file_path);
+            let snapshot = workspace_tools::fetch_git_diff_blocking(
+                &folder,
+                host.as_deref(),
+                filter.as_deref(),
+            );
+            let _ = tx.send(snapshot);
+            wakeup();
+        });
+        cx.notify();
+    }
+
     pub(super) fn render_git_panel(
         &mut self,
         _window: &mut Window,
@@ -82,6 +114,13 @@ impl Shell {
             .unwrap_or_else(|| self.git_panel.folder.clone());
         let diff_copy = self.git_panel.diff.clone();
         let selected_file = self.git_panel.selected_file.clone();
+        let selected_entry = selected_file
+            .as_deref()
+            .and_then(|p| self.git_panel.files.iter().find(|f| f.path == p))
+            .cloned();
+        let is_local_git = self.git_panel.ssh_host.is_none();
+        let git_folder_for_ide = self.git_panel.folder.clone();
+        let editor_cmd_for_git = self.workspace.settings.editor_command.clone();
         let mut file_list = div()
             .id("git-files-list")
             .w(px(240.))
@@ -230,6 +269,78 @@ impl Shell {
                                     .flex()
                                     .items_center()
                                     .gap_2()
+                                    .when_some(selected_entry.clone(), |row, entry| {
+                                        let open_path = entry.path.clone();
+                                        let open_folder = git_folder_for_ide.clone();
+                                        let open_editor = editor_cmd_for_git.clone();
+                                        let stage_path = entry.path.clone();
+                                        let unstage_path = entry.path.clone();
+                                        let discard_path = entry.path.clone();
+                                        let is_untracked = entry.status.contains('?');
+                                        row.when(is_local_git, |r| {
+                                            r.child(
+                                                Button::new("git-open-file-ide")
+                                                    .label("IDE")
+                                                    .ghost()
+                                                    .small()
+                                                    .tooltip("Открыть файл в редакторе")
+                                                    .on_click(move |_, _, _| {
+                                                        workspace_tools::open_file_in_editor(
+                                                            &open_folder,
+                                                            &open_path,
+                                                            &open_editor,
+                                                        );
+                                                    }),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("git-stage-file")
+                                                .label("Stage")
+                                                .ghost()
+                                                .small()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.run_git_action(
+                                                        "stage",
+                                                        stage_path.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .when(!is_untracked, |r| {
+                                            r.child(
+                                                Button::new("git-unstage-file")
+                                                    .label("Unstage")
+                                                    .ghost()
+                                                    .small()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.run_git_action(
+                                                                "unstage",
+                                                                unstage_path.clone(),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new("git-discard-file")
+                                                    .label("Отменить")
+                                                    .ghost()
+                                                    .small()
+                                                    .text_color(rgb(colors.error_text))
+                                                    .tooltip("Отменить локальные правки файла (git checkout --)")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.run_git_action(
+                                                                "discard",
+                                                                discard_path.clone(),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                    })
                                     .child(
                                         Button::new("git-ask-review")
                                             .label("Проверить агентом")

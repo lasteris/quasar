@@ -89,3 +89,26 @@ fn dropping_bridge_rejects_waiting_permission() {
     drop(mailbox);
     assert_eq!(join.join().unwrap()["decision"], "deny");
 }
+
+#[test]
+fn stable_mailbox_persists_directory_and_cleans_alive_on_drop() {
+    let root = tempfile::tempdir().unwrap();
+    let stable = root.path().join("chat-123");
+    let mailbox =
+        Mailbox::open(stable.clone(), std::env::current_exe().unwrap().as_path()).unwrap();
+    assert_eq!(mailbox.path(), stable.as_path());
+    assert!(stable.join(".agents/hooks.json").is_file());
+    assert!(stable.join("alive").is_file());
+    drop(mailbox);
+    assert!(stable.is_dir());
+    assert!(stable.join(".agents/hooks.json").is_file());
+    assert!(!stable.join("alive").exists());
+}
+
+#[test]
+fn stray_non_uuid_request_file_is_ignored_without_aborting_mailbox() {
+    let mut mailbox = Mailbox::create(std::env::current_exe().unwrap().as_path()).unwrap();
+    std::fs::write(mailbox.path().join("not-a-uuid.request"), b"{}").unwrap();
+    let requests = mailbox.requests().unwrap();
+    assert!(requests.is_empty());
+}

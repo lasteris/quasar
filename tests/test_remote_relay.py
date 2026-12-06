@@ -72,4 +72,31 @@ class RelayTests(unittest.TestCase):
    finally:
     if p.poll() is None:p.kill();p.wait()
     p.stdout.close();p.stderr.close();p.stdin.close()
+ def test_remote_session_reuses_single_subprocess(self):
+  with tempfile.TemporaryDirectory() as folder:
+   p=subprocess.Popen([sys.executable,'-u',str(ROOT/'src/cli/remote.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+   q=queue.Queue()
+   def read():
+    for line in p.stdout:
+     if line.startswith('{'):q.put(json.loads(line))
+   threading.Thread(target=read,daemon=True).start()
+   try:
+    p.stdin.write(json.dumps({'action':'session','cwd':folder,'folders':[folder],'session':'remote-resume','mode':'review','executable':[sys.executable,str(ROOT/'tests/fake_cli.py')]})+'\n');p.stdin.flush()
+    responses=[]
+    for _ in range(2):
+     p.stdin.write(json.dumps({'event':'user','message':{'content':'pid-and-hook'}})+'\n');p.stdin.flush()
+     while True:
+      v=q.get(timeout=8)
+      if 'quasar_hook' in v:
+       hook=v['quasar_hook']
+       p.stdin.write(json.dumps({'event':'hook_reply','id':hook['id'],'response':{}})+'\n');p.stdin.flush()
+      if v.get('event')=='result':
+       responses.append(v['result']['response']);break
+    self.assertEqual(responses[0],responses[1])
+    p.stdin.write(json.dumps({'event':'cancel'})+'\n');p.stdin.flush()
+    self.assertEqual(p.wait(timeout=5),0)
+   finally:
+    if p.poll() is None:p.kill();p.wait()
+    p.stdout.close();p.stderr.close()
+    if not p.stdin.closed:p.stdin.close()
 if __name__=='__main__':unittest.main()

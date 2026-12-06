@@ -17,6 +17,7 @@ fn launch(folder: &std::path::Path, session: Option<&str>, model: Option<&str>) 
         model: model.map(str::to_owned),
         mode: "review".into(),
         hook_executable: PathBuf::from(env!("CARGO_BIN_EXE_quasar-hook")),
+        hook_dir: None,
     })
 }
 fn next(handle: &AgentHandle) -> AgentEvent {
@@ -86,6 +87,46 @@ fn cli_permission_uses_ui_decision_and_rejects_stale_answers() {
         }
     }
     assert_eq!(text, "deny");
+    handle.shutdown();
+}
+#[test]
+fn allow_session_auto_approves_subsequent_calls_of_the_same_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = start(dir.path(), Some("resume"));
+    catalog(&handle);
+
+    handle.prompt("permission".into()).unwrap();
+    let mut first = String::new();
+    let mut prompts = 0;
+    loop {
+        match next(&handle) {
+            AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+            AgentEvent::Permission(p) => {
+                prompts += 1;
+                handle.answer_permission(p.id, Some("allow_session".into()));
+            }
+            AgentEvent::Update(Update::Text(t)) => first.push_str(&t),
+            AgentEvent::Completed(_) => break,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(prompts, 1);
+    assert_eq!(first, "auto_approve");
+
+    handle.prompt("permission".into()).unwrap();
+    let mut second = String::new();
+    loop {
+        match next(&handle) {
+            AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+            AgentEvent::Permission(_) => panic!("unexpected second permission prompt"),
+            AgentEvent::Update(Update::Text(t)) => second.push_str(&t),
+            AgentEvent::Completed(_) => break,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(second, "auto_approve");
     handle.shutdown();
 }
 #[test]
@@ -258,4 +299,59 @@ fn mismatched_root_hook_is_rejected_even_when_init_is_correct() {
         }
     }
     handle.shutdown();
+}
+#[test]
+fn multiple_turns_reuse_single_subprocess_and_stable_hook_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook_dir = dir.path().join("stable-hook-dir");
+    let mut handle = AgentHandle::spawn(LaunchConfig {
+        executable: PathBuf::from(std::env::var("QUASAR_TEST_PYTHON").unwrap_or("python".into())),
+        arguments: vec![format!("{}/tests/fake_cli.py", env!("CARGO_MANIFEST_DIR"))],
+        cwd: dir.path().into(),
+        folders: vec![dir.path().into()],
+        session_id: Some("resume".into()),
+        ssh_host: None,
+        model: None,
+        mode: "review".into(),
+        hook_executable: PathBuf::from(env!("CARGO_BIN_EXE_quasar-hook")),
+        hook_dir: Some(hook_dir.clone()),
+    });
+    catalog(&handle);
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        handle.prompt("pid-and-hook".into()).unwrap();
+        let mut text = String::new();
+        loop {
+            match next(&handle) {
+                AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+                AgentEvent::Update(Update::Text(t)) => text.push_str(&t),
+                AgentEvent::Completed(_) => break,
+                AgentEvent::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        outputs.push(text);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    let (pid1, bridge1) = outputs[0].split_once('|').unwrap();
+    assert_eq!(PathBuf::from(bridge1), hook_dir);
+
+    handle.configure("model".into(), "claude-test".into());
+    assert!(matches!(next(&handle), AgentEvent::Config(_)));
+    handle.prompt("pid-and-hook".into()).unwrap();
+    let mut third = String::new();
+    loop {
+        match next(&handle) {
+            AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+            AgentEvent::Update(Update::Text(t)) => third.push_str(&t),
+            AgentEvent::Completed(_) => break,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    let (pid3, bridge3) = third.split_once('|').unwrap();
+    assert_ne!(pid1, pid3);
+    assert_eq!(PathBuf::from(bridge3), hook_dir);
+    handle.shutdown();
+    assert!(hook_dir.is_dir());
 }

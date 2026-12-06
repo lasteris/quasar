@@ -51,5 +51,5 @@ Quasar подключается через `ssh -T` (`BatchMode=yes`, `StrictHos
 ## Данные и интеграция с `agy`
 
 - **База данных**: один файл `quasar.redb` в `%LOCALAPPDATA%\Quasar\database` (переопределяется через `QUASAR_DATA_DIR`). Одновременный запуск двух копий с одной базой не поддерживается.
-- **Запуск агента**: каждый ход вызывает `agy --input-format stream-json --output-format stream-json` с временной папкой hooks через `--add-dir`; пользовательские настройки hooks не изменяются.
+- **Запуск агента**: каждый чат держит один процесс `agy --input-format stream-json --output-format stream-json` между ходами и использует стабильную папку hooks в `%LOCALAPPDATA%\Quasar\database\hooks\<chat_id>` через `--add-dir`; пользовательские настройки hooks не изменяются.
 - **Обновления `gpui-kit`**: `Cargo.lock` фиксирует проверенную сборку (используйте `--locked`).

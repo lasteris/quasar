@@ -9,7 +9,7 @@ mod settings;
 mod sidebar;
 mod workspace_tools;
 
-use agents::{AgentManager, PendingTurn};
+use agents::{AgentManager, PendingTurn, TurnSummary};
 use git_panel::GitDiffPanel;
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
@@ -82,10 +82,15 @@ pub struct Shell {
     local_agy: PathBuf,
     quota: QuotaState,
     expanded_tool_groups: HashSet<String>,
+    collapsed_tool_groups: HashSet<String>,
     expanded_tool_items: HashSet<String>,
     expanded_permissions: HashSet<String>,
+    expanded_thinking: HashSet<String>,
+    live_tick_armed: bool,
+    live_tick_frame: usize,
     copied_message: Option<(String, Instant)>,
     resizing_sidebar: bool,
+    resizing_split: bool,
     find_open: bool,
     find_input: Entity<InputState>,
     find_cursor: usize,
@@ -102,7 +107,11 @@ pub struct Shell {
     git_panel: GitDiffPanel,
     settings_panel: SettingsPanel,
     recent_chats: Vec<String>,
+    mru_cycle_index: usize,
     mention_selected: usize,
+    display_version: u64,
+    cached_display: Option<(String, u64, std::sync::Arc<Vec<ChatDisplayItem>>)>,
+    composer_popup_accept_requested: bool,
 }
 
 impl Shell {
@@ -136,6 +145,7 @@ impl Shell {
         cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&find_input, |this, _, _: &InputEvent, cx| {
             this.find_cursor = 0;
+            this.scroll_to_find_match(cx);
             cx.notify();
         })
         .detach();
@@ -150,7 +160,10 @@ impl Shell {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => {
                     let text = input.read(cx).value().to_string();
-                    if let Some(id) = this.workspace.selected_chat.clone() {
+                    if this.has_composer_popup_candidates(&text) {
+                        this.composer_popup_accept_requested = true;
+                        (this.wakeup)();
+                    } else if let Some(id) = this.workspace.selected_chat.clone() {
                         let busy = this.agents.get(&id).is_some_and(|a| a.busy);
                         let config_pending = this.agents.get(&id).is_some_and(|a| a.config_pending);
                         if busy && !config_pending && !text.trim().is_empty() {
@@ -218,10 +231,15 @@ impl Shell {
             local_agy: cli::find_agy(),
             quota: QuotaState::default(),
             expanded_tool_groups: HashSet::new(),
+            collapsed_tool_groups: HashSet::new(),
             expanded_tool_items: HashSet::new(),
             expanded_permissions: HashSet::new(),
+            expanded_thinking: HashSet::new(),
+            live_tick_armed: false,
+            live_tick_frame: 0,
             copied_message: None,
             resizing_sidebar: false,
+            resizing_split: false,
             find_open: false,
             find_input,
             find_cursor: 0,
@@ -238,7 +256,11 @@ impl Shell {
             git_panel: GitDiffPanel::default(),
             settings_panel,
             recent_chats: Vec::new(),
+            mru_cycle_index: 0,
             mention_selected: 0,
+            display_version: 0,
+            cached_display: None,
+            composer_popup_accept_requested: false,
         };
         shell.start_initial_quota_fetch();
         shell
@@ -252,10 +274,24 @@ impl Shell {
         self.revision
     }
 
-    fn selected_display_items(&self) -> Vec<ChatDisplayItem> {
+    pub(super) fn invalidate_display_cache(&mut self) {
+        self.display_version = self.display_version.wrapping_add(1);
+    }
+
+    pub(super) fn file_index_cache_key(ssh_host: Option<&str>, folders: &[String]) -> String {
+        format!("{}|{}", ssh_host.unwrap_or("local"), folders.join("|"))
+    }
+
+    pub(super) fn selected_display_items(&mut self) -> std::sync::Arc<Vec<ChatDisplayItem>> {
         let Some(id) = self.workspace.selected_chat.as_deref() else {
-            return Vec::new();
+            return std::sync::Arc::new(Vec::new());
         };
+        if let Some((cached_id, cached_ver, items)) = &self.cached_display
+            && cached_id == id
+            && *cached_ver == self.display_version
+        {
+            return std::sync::Arc::clone(items);
+        }
         let messages: Vec<_> = self
             .workspace
             .messages
@@ -263,7 +299,72 @@ impl Shell {
             .filter(|m| m.chat_id == id)
             .cloned()
             .collect();
-        group_chat_messages(&messages)
+        let items = std::sync::Arc::new(group_chat_messages(&messages));
+        self.cached_display = Some((
+            id.to_owned(),
+            self.display_version,
+            std::sync::Arc::clone(&items),
+        ));
+        items
+    }
+
+    pub(super) fn find_match_indices_in(items: &[ChatDisplayItem], query: &str) -> Vec<usize> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| match item {
+                ChatDisplayItem::Message(m) if m.text.to_lowercase().contains(query) => Some(idx),
+                ChatDisplayItem::ToolGroup { tools, .. }
+                    if tools.iter().any(|t| t.text.to_lowercase().contains(query)) =>
+                {
+                    Some(idx)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn find_match_indices(&mut self, query: &str) -> Vec<usize> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let items = self.selected_display_items();
+        Self::find_match_indices_in(&items, query)
+    }
+
+    pub(super) fn scroll_to_find_match(&mut self, cx: &mut Context<Self>) {
+        if !self.find_open {
+            return;
+        }
+        let query = self.find_input.read(cx).value().trim().to_lowercase();
+        let matches = self.find_match_indices(&query);
+        if let Some(&target_idx) = matches.get(self.find_cursor % matches.len().max(1)) {
+            self.scroller.update(cx, |state, cx| {
+                state.scroll_to_item(target_idx, cx);
+            });
+        }
+    }
+
+    pub(super) fn step_find_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).value().trim().to_lowercase();
+        let matches = self.find_match_indices(&query);
+        if matches.is_empty() {
+            return;
+        }
+        let len = matches.len();
+        self.find_cursor = if forward {
+            (self.find_cursor + 1) % len
+        } else {
+            (self.find_cursor + len - 1) % len
+        };
+        let target_idx = matches[self.find_cursor % len];
+        self.scroller.update(cx, |state, cx| {
+            state.scroll_to_item(target_idx, cx);
+        });
+        cx.notify();
     }
 
     fn sync_scroller(&mut self, reset: bool, scroll_to_end: bool, cx: &mut Context<Self>) {
@@ -272,10 +373,14 @@ impl Shell {
             let old = state.item_count();
             if reset || count < old {
                 state.reset(count, cx);
+                state.remeasure(cx);
             } else if count > old {
                 state.append(count - old, cx);
+            } else if count > 0 {
+                // Only remeasure the last row when streaming updates its height.
+                let last = count - 1;
+                state.remeasure_items(last..last + 1, cx);
             }
-            state.remeasure(cx);
             if scroll_to_end {
                 state.scroll_to_end(cx);
             }
@@ -283,13 +388,26 @@ impl Shell {
     }
 
     fn select_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.mru_cycle_index = 0;
+        self.select_chat_inner(id, true, window, cx);
+    }
+
+    pub(super) fn select_chat_inner(
+        &mut self,
+        id: &str,
+        update_mru: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.workspace.selected_chat = Some(id.into());
         if self.workspace.split_chat.as_deref() == Some(id) {
             self.workspace.split_chat = None;
         }
-        self.recent_chats.retain(|c| c != id);
-        self.recent_chats.insert(0, id.into());
-        self.recent_chats.truncate(12);
+        if update_mru {
+            self.recent_chats.retain(|c| c != id);
+            self.recent_chats.insert(0, id.into());
+            self.recent_chats.truncate(12);
+        }
         if let Some(live) = self.agents.get_mut(id) {
             live.unread = false;
         }
@@ -359,17 +477,9 @@ impl Shell {
                 .is_some_and(|a| a.busy && !a.config_pending)
             && !raw.trim().is_empty()
         {
-            self.agents
-                .entry(id.clone())
-                .queued_prompts
-                .push_back(raw.trim().to_owned());
-            if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
-                chat.draft.clear();
-            }
+            self.queue_prompt(&id, raw.trim().to_owned(), cx);
             self.composer
                 .update(cx, |state, cx| state.set_value("", window, cx));
-            self.dirty = true;
-            cx.notify();
             return;
         }
         if let Some(request) = Submission::capture(&self.workspace, &raw) {
@@ -404,12 +514,18 @@ impl Shell {
                 live.answer_id = Some(answer_id);
                 live.permissions.clear();
                 live.tools.clear();
+                live.turn_started_at = Some(Instant::now());
+                live.phase = "Подключаемся к агенту…".into();
+                live.thinking_text.clear();
+                live.thinking_active = false;
                 let revision = self.save();
+                self.invalidate_display_cache();
                 self.agents.pending.push(PendingTurn {
                     revision,
                     chat: id,
                     prompt: request.text,
                 });
+                self.ensure_live_tick(window, cx);
                 if selected {
                     self.sync_scroller(false, true, cx);
                 }
@@ -451,6 +567,7 @@ impl Shell {
                 mode: chat.cli_mode.unwrap_or_else(|| "review".into()),
                 hook_executable: std::env::current_exe()
                     .unwrap_or_else(|_| PathBuf::from("Quasar.exe")),
+                hook_dir: Some(hook_directory(id)),
             },
             Some(self.wakeup.clone()),
         ));
@@ -474,18 +591,68 @@ impl Shell {
             return;
         }
         self.connect_chat(&turn.chat);
-        if let Some(handle) = self.agents.get(&turn.chat).and_then(|a| a.handle.as_ref())
-            && let Err(error) = handle.prompt(turn.prompt)
-        {
+        let Some(handle) = self.agents.get(&turn.chat).and_then(|a| a.handle.as_ref()) else {
+            let reason = self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Не удалось подключиться к агенту".into());
+            self.finish(&turn.chat, Some(reason), "error");
+            return;
+        };
+        let prompt = self
+            .workspace
+            .take_prompt_with_handoff(&turn.chat, &turn.prompt);
+        if let Err(error) = handle.prompt(prompt) {
             self.finish(&turn.chat, Some(error.to_string()), "error");
         }
     }
 
     fn finish(&mut self, id: &str, error: Option<String>, status: &str) {
         let is_selected = self.workspace.selected_chat.as_deref() == Some(id);
+        let model_label = self
+            .agents
+            .get(id)
+            .and_then(|live| {
+                live.config.iter().find(|c| c.id == "model").and_then(|c| {
+                    c.options
+                        .iter()
+                        .find(|o| o.value == c.current_value)
+                        .map(|o| o.name.clone())
+                        .or_else(|| c.selected_slug.clone())
+                })
+            })
+            .or_else(|| {
+                self.workspace
+                    .chats
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.cli_model.clone())
+            });
         let live = self.agents.entry(id.into());
         live.busy = false;
         live.permissions.clear();
+        live.thinking_active = false;
+        live.phase.clear();
+        let persisted_summary = if let (Some(answer_id), Some(started)) =
+            (live.answer_id.clone(), live.turn_started_at.take())
+        {
+            let duration = started.elapsed();
+            let summary = TurnSummary {
+                duration,
+                tool_count: live.tools.len(),
+                model_label: model_label.clone(),
+                status: status.into(),
+            };
+            live.turn_summaries.insert(answer_id, summary);
+            Some(quasar::model::MessageTurnSummary {
+                duration_ms: duration.as_millis() as u64,
+                tool_count: live.tools.len(),
+                model_label,
+                status: status.into(),
+            })
+        } else {
+            None
+        };
         if !is_selected && status != "interrupted" {
             live.unread = true;
         }
@@ -525,7 +692,12 @@ impl Shell {
             if message.text.is_empty() && status == "complete" {
                 message.text = "Агент завершил ход без текстового ответа.".into();
             }
+            if let Some(summary) = persisted_summary {
+                message.turn_summary = Some(summary);
+            }
         }
+        self.invalidate_display_cache();
+        self.invalidate_chat_caches(id);
         if !self.window_active && matches!(status, "complete" | "error") {
             let title = self
                 .workspace
@@ -612,6 +784,7 @@ impl Shell {
                 self.error = Some(format!("Настройка agy не изменена: {error}"))
             }
             AgentEvent::Permission(permission) => {
+                workspace_tools::play_question_sound(self.workspace.settings.notifications_enabled);
                 if !self.window_active {
                     let chat_title = self
                         .workspace
@@ -626,18 +799,47 @@ impl Shell {
                         &format!("«{chat_title}»: {}", permission.title),
                     );
                 }
-                self.agents.entry(id).permissions.push(permission);
+                let live = self.agents.entry(id);
+                live.phase = format!("Ожидает подтверждения: {}", permission.title);
+                live.permissions.push(permission);
             }
             AgentEvent::Update(update) => {
                 match update {
+                    Update::Thinking(chunk) => {
+                        let live = self.agents.entry(id.clone());
+                        live.thinking_text.push_str(&chunk);
+                        live.thinking_active = true;
+                        live.phase = "Размышляет…".into();
+                        let answer = live.answer_id.clone();
+                        if let Some(answer) = answer {
+                            live.thinking_by_answer
+                                .entry(answer.clone())
+                                .or_default()
+                                .push_str(&chunk);
+                            if let Some(message) =
+                                self.workspace.messages.iter_mut().find(|m| m.id == answer)
+                            {
+                                message
+                                    .thinking
+                                    .get_or_insert_with(String::new)
+                                    .push_str(&chunk);
+                            }
+                        }
+                        self.invalidate_display_cache();
+                    }
                     Update::Text(text) => {
-                        if let Some(answer) =
-                            self.agents.get(&id).and_then(|a| a.answer_id.as_ref())
+                        let answer_id = self.agents.get(&id).and_then(|a| a.answer_id.clone());
+                        if let Some(live) = self.agents.get_mut(&id) {
+                            live.thinking_active = false;
+                            live.phase = "Пишет ответ…".into();
+                        }
+                        if let Some(answer) = answer_id
                             && let Some(message) =
-                                self.workspace.messages.iter_mut().find(|m| &m.id == answer)
+                                self.workspace.messages.iter_mut().find(|m| m.id == answer)
                         {
                             message.text.push_str(&text);
                             message.status = "streaming".into();
+                            self.invalidate_display_cache();
                         }
                     }
                     Update::Title(title) => self.workspace.update_chat_title(&id, &title),
@@ -663,10 +865,26 @@ impl Shell {
                                 .ok()
                         });
                         if let Some(message_id) = message_id {
-                            self.agents
-                                .entry(id.clone())
-                                .tools
-                                .insert(tool_id, message_id.clone());
+                            let status_clone = status.clone();
+                            let title_clone = title.clone();
+                            let live = self.agents.entry(id.clone());
+                            live.tools.insert(tool_id, message_id.clone());
+                            let started = *live
+                                .tool_started_at
+                                .entry(message_id.clone())
+                                .or_insert_with(Instant::now);
+                            let completed_duration = if matches!(
+                                status_clone.as_deref(),
+                                Some("complete" | "failed" | "error")
+                            ) {
+                                let elapsed = *live
+                                    .tool_durations
+                                    .entry(message_id.clone())
+                                    .or_insert_with(|| started.elapsed());
+                                Some(elapsed.as_millis() as u64)
+                            } else {
+                                None
+                            };
                             if let Some(message) = self
                                 .workspace
                                 .messages
@@ -679,13 +897,37 @@ impl Shell {
                                 if let Some(status) = status {
                                     message.status = status;
                                 }
+                                if let Some(dur_ms) = completed_duration {
+                                    message.tool_duration_ms = Some(dur_ms);
+                                }
                                 if let Some(content) = content {
                                     message.text.push_str(&format!(
                                         "\n\n```json\n{}\n```",
                                         serde_json::to_string_pretty(&content).unwrap_or_default()
                                     ));
                                 }
+                                let parsed = quasar::format::parse_tool_message(&message.text);
+                                let phase = if let Some(cmd) = parsed.command {
+                                    let short: String = cmd.chars().take(48).collect();
+                                    format!("Выполняет: $ {short}")
+                                } else if let Some(path) = parsed.file_path {
+                                    let file = std::path::Path::new(&path)
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or(path);
+                                    format!("{}: {file}", parsed.badge)
+                                } else {
+                                    format!(
+                                        "Выполняет {}…",
+                                        title_clone.as_deref().unwrap_or("действие")
+                                    )
+                                };
+                                if let Some(live) = self.agents.get_mut(&id) {
+                                    live.thinking_active = false;
+                                    live.phase = phase;
+                                }
                             }
+                            self.invalidate_display_cache();
                         }
                     }
                 }
@@ -738,6 +980,7 @@ impl Shell {
                     self.loaded = true;
                     self.storage_failed = false;
                     self.error = None;
+                    self.invalidate_display_cache();
                     self.composer_needs_sync = true;
                     self.dirty = true;
                 }
@@ -834,36 +1077,11 @@ impl Shell {
         if let Some((chat_id, rx)) = &self.attach_rx
             && let Ok(paths) = rx.try_recv()
         {
+            let chat_id = chat_id.clone();
             if let Some(paths) = paths
                 && self.workspace.selected_chat.as_deref() == Some(chat_id.as_str())
             {
-                let root = self
-                    .workspace
-                    .chats
-                    .iter()
-                    .find(|c| &c.id == chat_id)
-                    .and_then(|c| c.folders.first())
-                    .map(PathBuf::from);
-                let mut current = self.composer.read(cx).value().to_string();
-                for path in paths {
-                    let display = root
-                        .as_ref()
-                        .and_then(|r| path.strip_prefix(r).ok())
-                        .map(|rel| format!("@{}", rel.to_string_lossy().replace('\\', "/")))
-                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                    if !current.is_empty() && !current.ends_with(char::is_whitespace) {
-                        current.push(' ');
-                    }
-                    current.push_str(&display);
-                }
-                self.composer.update(cx, |state, cx| {
-                    state.set_value(current.clone(), window, cx);
-                    state.focus(window, cx);
-                });
-                if let Some(chat) = self.workspace.chats.iter_mut().find(|c| &c.id == chat_id) {
-                    chat.draft = current;
-                }
-                self.dirty = true;
+                self.attach_dropped_paths(&chat_id, &paths, window, cx);
             }
             self.attach_rx = None;
             changed = true;
@@ -881,6 +1099,12 @@ impl Shell {
             && let Ok(files) = rx.try_recv()
         {
             let key = key.clone();
+            if self.file_index_cache.len() >= 32
+                && !self.file_index_cache.contains_key(&key)
+                && let Some(evict) = self.file_index_cache.keys().next().cloned()
+            {
+                self.file_index_cache.remove(&evict);
+            }
             self.file_index_cache.insert(key, files);
             self.file_index_rx = None;
             changed = true;
@@ -889,6 +1113,16 @@ impl Shell {
             && let Ok(status) = rx.try_recv()
         {
             let folder = folder.clone();
+            if self.git_status_cache.len() >= 32
+                && !self.git_status_cache.contains_key(&folder)
+                && let Some(evict) = self
+                    .git_status_cache
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(k, _)| k.clone())
+            {
+                self.git_status_cache.remove(&evict);
+            }
             self.git_status_cache
                 .insert(folder, (Instant::now(), status));
             self.git_status_rx = None;
@@ -904,6 +1138,10 @@ impl Shell {
             if let Some(id) = self.workspace.selected_chat.clone() {
                 self.select_chat(&id, window, cx);
             }
+        }
+        if self.composer_popup_accept_requested {
+            self.composer_popup_accept_requested = false;
+            self.try_composer_popup_key("tab", window, cx);
         }
         if let Some(request) = self.send_requested.take() {
             self.submit_captured(request, window, cx);
@@ -929,9 +1167,71 @@ impl Shell {
             }
         }
         if changed {
+            self.ensure_live_tick(window, cx);
             self.sync_scroller(false, false, cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn ensure_live_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let any_active = self.agents.live.values().any(|a| a.busy || a.connecting);
+        if !any_active || self.live_tick_armed {
+            return;
+        }
+        self.live_tick_armed = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            executor.timer(Duration::from_millis(150)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.live_tick_armed = false;
+                if this.agents.live.values().any(|a| a.busy || a.connecting) {
+                    this.live_tick_frame = this.live_tick_frame.wrapping_add(1);
+                    this.ensure_live_tick(window, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn answer_pending_permission(
+        &mut self,
+        approve: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chat_id) = self.workspace.selected_chat.clone() else {
+            return false;
+        };
+        let Some(live) = self.agents.get_mut(&chat_id) else {
+            return false;
+        };
+        let Some(perm) = live.permissions.first().cloned() else {
+            return false;
+        };
+        let option_id = if approve {
+            perm.options
+                .iter()
+                .find(|o| o.is_primary)
+                .or_else(|| perm.options.first())
+                .map(|o| o.id.clone())
+        } else {
+            perm.options
+                .iter()
+                .find(|o| o.id == "reject_once")
+                .or_else(|| perm.options.last())
+                .map(|o| o.id.clone())
+        };
+        if let Some(handle) = &live.handle {
+            handle.answer_permission(perm.id.clone(), option_id);
+        }
+        live.permissions.retain(|p| p.id != perm.id);
+        live.phase = if approve {
+            format!("Разрешено: {}", perm.title)
+        } else {
+            format!("Отклонено: {}", perm.title)
+        };
+        cx.notify();
+        true
     }
 }
 
@@ -961,11 +1261,7 @@ impl Render for Shell {
             if let Some(folder) = chat.folders.first() {
                 self.ensure_git_status(folder, chat.ssh_host.as_deref());
             }
-            let cache_key = format!(
-                "{}|{}",
-                chat.ssh_host.as_deref().unwrap_or("local"),
-                chat.folders.join("|")
-            );
+            let cache_key = Self::file_index_cache_key(chat.ssh_host.as_deref(), &chat.folders);
             self.ensure_file_index(&cache_key, &chat.folders, chat.ssh_host.as_deref());
         }
         let colors = palette(cx);
@@ -981,18 +1277,24 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_global_key(event, window, cx);
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.resizing_sidebar {
                     let width = f32::from(event.position.x).clamp(220.0, 520.0);
                     this.workspace.sidebar_width = Some(width);
+                    cx.notify();
+                } else if this.resizing_split {
+                    let total = f32::from(window.viewport_size().width);
+                    let width = (total - f32::from(event.position.x)).clamp(300.0, 760.0);
+                    this.workspace.split_width = Some(width);
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.resizing_sidebar {
+                    if this.resizing_sidebar || this.resizing_split {
                         this.resizing_sidebar = false;
+                        this.resizing_split = false;
                         this.save();
                         cx.notify();
                     }
@@ -1032,4 +1334,8 @@ fn data_directory() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("Quasar")
         .join("database")
+}
+
+fn hook_directory(chat_id: &str) -> PathBuf {
+    data_directory().join("hooks").join(chat_id)
 }

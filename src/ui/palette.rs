@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 #[derive(Clone)]
 enum PaletteAction {
     SelectChat(String),
+    JumpAttention,
     NewChat,
     NewProject,
     NewGroup,
@@ -66,6 +67,12 @@ impl Shell {
 
         // Quick commands
         let mut commands = vec![
+            PaletteEntry {
+                title: "Перейти к чату, требующему внимания".into(),
+                subtitle: "Открыть следующий чат с запросом разрешения или новым ответом".into(),
+                badge: Some("Alt+A".into()),
+                action: PaletteAction::JumpAttention,
+            },
             PaletteEntry {
                 title: "Новый чат".into(),
                 subtitle: "Создать чат в текущем проекте".into(),
@@ -199,6 +206,9 @@ impl Shell {
         self.palette_open = false;
         match action {
             PaletteAction::SelectChat(id) => self.select_chat(&id, window, cx),
+            PaletteAction::JumpAttention => {
+                self.jump_to_attention_chat(window, cx);
+            }
             PaletteAction::NewChat => self.new_chat_in_active_project(window, cx),
             PaletteAction::NewProject => self.edit(EditKind::Project(None), window, cx),
             PaletteAction::NewGroup => self.edit(EditKind::Group(None), window, cx),
@@ -233,24 +243,68 @@ impl Shell {
     }
 
     pub(super) fn switch_recent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.workspace.selected_chat.as_deref();
-        let target = self
+        let mut order: Vec<String> = self
             .recent_chats
             .iter()
-            .find(|id| {
-                Some(id.as_str()) != current && self.workspace.chats.iter().any(|c| &c.id == *id)
+            .filter(|id| {
+                self.workspace
+                    .chats
+                    .iter()
+                    .any(|c| &c.id == *id && !c.archived)
             })
             .cloned()
-            .or_else(|| {
-                let mut chats = self.workspace.chats.clone();
-                chats.sort_by_key(|a| std::cmp::Reverse(a.activity_at()));
-                chats
-                    .into_iter()
-                    .find(|c| Some(c.id.as_str()) != current && !c.archived)
-                    .map(|c| c.id)
-            });
-        if let Some(id) = target {
+            .collect();
+        let mut extra = self.workspace.chats.clone();
+        extra.sort_by_key(|a| std::cmp::Reverse(a.activity_at()));
+        for chat in extra {
+            if !chat.archived && !order.contains(&chat.id) {
+                order.push(chat.id);
+            }
+        }
+        if order.len() < 2 {
+            return;
+        }
+        let next_idx = (self.mru_cycle_index + 1) % order.len();
+        let target = order[next_idx].clone();
+        self.mru_cycle_index = next_idx;
+        self.select_chat_inner(&target, false, window, cx);
+    }
+
+    pub(super) fn jump_to_attention_chat(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current = self.workspace.selected_chat.as_deref();
+        // Priority 1: chats waiting for tool permission approval
+        let perm_target = self
+            .workspace
+            .chats
+            .iter()
+            .find(|c| {
+                Some(c.id.as_str()) != current
+                    && self
+                        .agents
+                        .get(&c.id)
+                        .is_some_and(|a| !a.permissions.is_empty())
+            })
+            .map(|c| c.id.clone());
+        // Priority 2: chats with unread agent responses
+        let unread_target = perm_target.or_else(|| {
+            self.workspace
+                .chats
+                .iter()
+                .find(|c| {
+                    Some(c.id.as_str()) != current
+                        && self.agents.get(&c.id).is_some_and(|a| a.unread)
+                })
+                .map(|c| c.id.clone())
+        });
+        if let Some(id) = unread_target {
             self.select_chat(&id, window, cx);
+            true
+        } else {
+            false
         }
     }
 
@@ -348,6 +402,33 @@ impl Shell {
                 _ => {}
             }
         }
+        // Find-in-chat keyboard navigation (Enter = next, Shift+Enter = prev)
+        if self.find_open
+            && !self.palette_open
+            && !self.settings_panel.open
+            && !self.git_panel.open
+            && self.editor.is_none()
+            && key == "enter"
+        {
+            self.step_find_match(!event.keystroke.modifiers.shift, cx);
+            return;
+        }
+        // Keyboard shortcuts for pending tool permissions (Alt+Y approve, Alt+N deny)
+        // and multi-agent attention jump (Alt+A)
+        if !self.palette_open
+            && !self.settings_panel.open
+            && !self.git_panel.open
+            && self.editor.is_none()
+            && event.keystroke.modifiers.alt
+            && !ctrl
+        {
+            match key {
+                "a" if self.jump_to_attention_chat(window, cx) => return,
+                "y" if self.answer_pending_permission(true, cx) => return,
+                "n" if self.answer_pending_permission(false, cx) => return,
+                _ => {}
+            }
+        }
         // Keyboard navigation for composer @file mentions and /slash templates
         if !self.palette_open
             && !self.settings_panel.open
@@ -374,7 +455,10 @@ impl Shell {
                 self.editor = None;
                 cx.notify();
             } else if let Some(id) = self.workspace.selected_chat.clone()
-                && self.agents.get(&id).is_some_and(|a| a.busy)
+                && self
+                    .agents
+                    .get(&id)
+                    .is_some_and(|a| a.busy && a.permissions.is_empty())
             {
                 self.stop(&id, cx);
             }

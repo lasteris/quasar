@@ -32,6 +32,8 @@ struct Metadata {
     #[serde(default)]
     split_chat: Option<String>,
     #[serde(default)]
+    split_width: Option<f32>,
+    #[serde(default)]
     templates: Vec<PromptTemplate>,
     #[serde(default)]
     settings: AppSettings,
@@ -44,6 +46,7 @@ struct Metadata {
 pub struct Store {
     db: Database,
     last: Workspace,
+    saves_since_compact: usize,
 }
 
 impl Store {
@@ -64,6 +67,7 @@ impl Store {
         let mut store = Self {
             db,
             last: Workspace::default(),
+            saves_since_compact: 0,
         };
         store.last = store.load()?;
         Ok(store)
@@ -89,6 +93,7 @@ impl Store {
             sidebar_width: None,
             show_archived: false,
             split_chat: None,
+            split_width: None,
             templates: Vec::new(),
             settings: AppSettings::default(),
         };
@@ -98,11 +103,13 @@ impl Store {
                 "Неизвестная версия базы: {}",
                 meta.version
             );
-            restore_order(&mut ws.groups, &meta.groups, |v| &v.id)?;
-            restore_order(&mut ws.projects, &meta.projects, |v| &v.id)?;
-            restore_order(&mut ws.chats, &meta.chats, |v| &v.id)?;
-            restore_order(&mut ws.messages, &meta.messages, |v| &v.id)?;
-            ws.selected_chat = meta.selected_chat;
+            restore_order_lenient(&mut ws.groups, &meta.groups, |v| &v.id, "groups");
+            restore_order_lenient(&mut ws.projects, &meta.projects, |v| &v.id, "projects");
+            restore_order_lenient(&mut ws.chats, &meta.chats, |v| &v.id, "chats");
+            restore_order_lenient(&mut ws.messages, &meta.messages, |v| &v.id, "messages");
+            ws.selected_chat = meta
+                .selected_chat
+                .filter(|sid| ws.chats.iter().any(|c| &c.id == sid));
             ws.sidebar_hidden = meta.sidebar_hidden.unwrap_or(false);
             ws.light_theme = meta.light_theme.unwrap_or(false);
             ws.sidebar_width = meta.sidebar_width;
@@ -110,6 +117,7 @@ impl Store {
             ws.split_chat = meta
                 .split_chat
                 .filter(|sid| ws.chats.iter().any(|c| &c.id == sid));
+            ws.split_width = meta.split_width;
             ws.templates = meta.templates;
             ws.settings = meta.settings;
         } else {
@@ -118,6 +126,7 @@ impl Store {
                 "Метаданные базы отсутствуют; восстановите резервную копию"
             );
         }
+        sanitize_loaded_workspace(&mut ws);
         ws.validate()?;
         Ok(ws)
     }
@@ -136,6 +145,7 @@ impl Store {
             sidebar_width: ws.sidebar_width,
             show_archived: Some(ws.show_archived),
             split_chat: ws.split_chat.clone(),
+            split_width: ws.split_width,
             templates: ws.templates.clone(),
             settings: ws.settings.clone(),
             groups: ws.groups.iter().map(|v| v.id.clone()).collect(),
@@ -156,6 +166,11 @@ impl Store {
         }
         tx.commit()?;
         self.last = ws.clone();
+        self.saves_since_compact += 1;
+        if self.saves_since_compact >= 50 {
+            self.saves_since_compact = 0;
+            let _ = self.db.compact();
+        }
         Ok(())
     }
 }
@@ -213,20 +228,84 @@ fn changes<T: Clone + PartialEq>(
     )
 }
 
-fn restore_order<T>(rows: &mut [T], order: &[String], id: impl Fn(&T) -> &str) -> Result<()> {
+fn restore_order_lenient<T>(
+    rows: &mut [T],
+    order: &[String],
+    id: impl Fn(&T) -> &str,
+    table_name: &str,
+) {
     let positions: HashMap<_, _> = order
         .iter()
         .enumerate()
         .map(|(i, id)| (id.as_str(), i))
         .collect();
-    ensure!(
-        rows.len() == order.len()
-            && positions.len() == order.len()
-            && rows.iter().all(|v| positions.contains_key(id(v))),
-        "Нарушена целостность порядка записей"
-    );
-    rows.sort_by_key(|v| positions[id(v)]);
-    Ok(())
+    if rows.len() != order.len() || !rows.iter().all(|v| positions.contains_key(id(v))) {
+        crate::diagnostics::log_warn(
+            "store",
+            &format!(
+                "Восстанавливаем порядок таблицы {table_name} (записей: {}, в meta: {})",
+                rows.len(),
+                order.len()
+            ),
+        );
+    }
+    rows.sort_by_key(|v| positions.get(id(v)).copied().unwrap_or(usize::MAX));
+}
+
+fn sanitize_loaded_workspace(ws: &mut Workspace) {
+    let group_ids: HashSet<String> = ws.groups.iter().map(|g| g.id.clone()).collect();
+    for project in &mut ws.projects {
+        if let Some(gid) = &project.group_id
+            && !group_ids.contains(gid)
+        {
+            crate::diagnostics::log_warn(
+                "store",
+                &format!(
+                    "Проект {} ссылался на отсутствующую группу {gid}",
+                    project.id
+                ),
+            );
+            project.group_id = None;
+        }
+    }
+    let project_ids: HashSet<String> = ws.projects.iter().map(|p| p.id.clone()).collect();
+    let before_chats = ws.chats.len();
+    ws.chats.retain(|c| project_ids.contains(&c.project_id));
+    if ws.chats.len() != before_chats {
+        crate::diagnostics::log_warn(
+            "store",
+            &format!(
+                "Пропущено {} осиротевших чатов при загрузке базы",
+                before_chats - ws.chats.len()
+            ),
+        );
+    }
+    let chat_ids: HashSet<String> = ws.chats.iter().map(|c| c.id.clone()).collect();
+    let before_msgs = ws.messages.len();
+    ws.messages.retain(|m| chat_ids.contains(&m.chat_id));
+    if ws.messages.len() != before_msgs {
+        crate::diagnostics::log_warn(
+            "store",
+            &format!(
+                "Пропущено {} осиротевших сообщений при загрузке базы",
+                before_msgs - ws.messages.len()
+            ),
+        );
+    }
+    if ws
+        .selected_chat
+        .as_ref()
+        .is_some_and(|sid| !chat_ids.contains(sid))
+    {
+        ws.selected_chat = ws.chats.last().map(|c| c.id.clone());
+    }
+    if ws
+        .split_chat
+        .as_ref()
+        .is_some_and(|sid| !chat_ids.contains(sid))
+    {
+        ws.split_chat = None;
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -267,10 +346,15 @@ impl StoreHandle {
         let worker = thread::Builder::new()
             .name("quasar-storage".into())
             .spawn(move || {
+                let mut pending_save: Option<(u64, Workspace)> = None;
                 let mut store = loop {
                     match Store::open(&path) {
                         Ok(store) => break store,
                         Err(error) => {
+                            crate::diagnostics::log_error(
+                                "store",
+                                &format!("Ошибка открытия базы: {error:#}"),
+                            );
                             notify(
                                 &tx,
                                 &wakeup,
@@ -278,15 +362,36 @@ impl StoreHandle {
                                     "{error:#}. Повторное открытие через 5 секунд."
                                 )),
                             );
-                            match rx.recv_timeout(Duration::from_secs(5)) {
-                                Ok(StoreCommand::Shutdown)
-                                | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                                _ => continue,
+                            let retry_at = std::time::Instant::now() + Duration::from_secs(5);
+                            loop {
+                                let remaining =
+                                    retry_at.saturating_duration_since(std::time::Instant::now());
+                                if remaining.is_zero() {
+                                    break;
+                                }
+                                match rx.recv_timeout(remaining) {
+                                    Ok(StoreCommand::Save(rev, ws)) => {
+                                        pending_save = Some((rev, ws));
+                                    }
+                                    Ok(StoreCommand::Shutdown)
+                                    | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                }
                             }
                         }
                     }
                 };
                 notify(&tx, &wakeup, StoreEvent::Loaded(store.last.clone()));
+                if let Some((revision, snapshot)) = pending_save.take() {
+                    let event = match store.save(&snapshot) {
+                        Ok(()) => StoreEvent::Saved(revision),
+                        Err(error) => {
+                            crate::diagnostics::log_error("store", &format!("{error:#}"));
+                            StoreEvent::Error(format!("{error:#}"))
+                        }
+                    };
+                    notify(&tx, &wakeup, event);
+                }
                 while let Ok(command) = rx.recv() {
                     let StoreCommand::Save(mut revision, mut snapshot) = command else {
                         break;

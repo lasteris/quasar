@@ -8,7 +8,7 @@ pub mod usage;
 use anyhow::{Context, Result, bail, ensure};
 pub use env::{find_agy, ssh_arguments, validate_ssh_target};
 use hooks::Mailbox;
-use process::{Line, Process};
+use process::{Line, Process, collect_one_shot};
 use protocol::{Catalog, Decoder};
 use serde_json::{Value, json};
 use std::{
@@ -38,6 +38,7 @@ pub struct LaunchConfig {
     pub model: Option<String>,
     pub mode: String,
     pub hook_executable: PathBuf,
+    pub hook_dir: Option<PathBuf>,
 }
 enum AgentCommand {
     Prompt(String),
@@ -118,6 +119,29 @@ impl EventSender {
     }
 }
 
+struct Session {
+    process: Process,
+    ready: bool,
+    durable: bool,
+    root_granted: bool,
+    errors: String,
+    heartbeat: Instant,
+}
+
+fn remote_hook_id(config: &LaunchConfig) -> Option<String> {
+    config
+        .hook_dir
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+        .map(str::to_owned)
+}
+
 fn local_command(config: &LaunchConfig) -> Command {
     let mut command = Command::new(&config.executable);
     command.args(&config.arguments).current_dir(&config.cwd);
@@ -130,14 +154,104 @@ fn remote_process(
     session: Option<&str>,
     prompt: Option<&str>,
 ) -> Result<Process> {
+    let host = config.ssh_host.as_deref().unwrap();
+    let cwd = config.cwd.to_string_lossy();
+    let folders: Vec<String> = config
+        .folders
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    validate_ssh_target(host, &cwd, &folders)?;
     let mut command = Command::new("ssh");
-    command.args(ssh_arguments(
-        config.ssh_host.as_deref().unwrap(),
-        &config.cwd.to_string_lossy(),
-    )?);
+    command.args(ssh_arguments(host, &cwd)?);
     let mut process = Process::spawn(command)?;
-    process.write(&json!({"action":action,"cwd":config.cwd,"folders":config.folders,"model":model,"session":session,"prompt":prompt,"mode":config.mode}))?;
+    process.write(&json!({
+        "action": action,
+        "cwd": config.cwd,
+        "folders": config.folders,
+        "model": model,
+        "session": session,
+        "prompt": prompt,
+        "mode": config.mode,
+        "hook_id": remote_hook_id(config),
+    }))?;
     Ok(process)
+}
+fn spawn_session(config: &LaunchConfig, mailbox: &Option<Mailbox>) -> Result<Session> {
+    let process = if config.ssh_host.is_some() {
+        remote_process(
+            config,
+            "session",
+            config.model.as_deref(),
+            config.session_id.as_deref(),
+            None,
+        )?
+    } else {
+        let mut command = local_command(config);
+        command.args([
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]);
+        command.arg("--add-dir").arg(&config.cwd);
+        for folder in config.folders.iter().filter(|f| **f != config.cwd) {
+            command.arg("--add-dir").arg(folder);
+        }
+        command
+            .arg("--add-dir")
+            .arg(mailbox.as_ref().unwrap().path());
+        if let Some(session) = &config.session_id {
+            command.arg("--conversation").arg(session);
+        }
+        if let Some(model) = &config.model {
+            command.arg("--model").arg(model);
+        }
+        if config.mode == "review" {
+            command
+                .arg("--settings")
+                .arg(r#"{"agentMode":"accept-edits","toolPermission":"request-review"}"#);
+        }
+        Process::spawn(command)?
+    };
+    Ok(Session {
+        process,
+        ready: false,
+        durable: false,
+        root_granted: false,
+        errors: String::new(),
+        heartbeat: Instant::now(),
+    })
+}
+fn stop_session(session: &mut Option<Session>, remote: bool) {
+    let Some(mut active) = session.take() else {
+        return;
+    };
+    if remote {
+        let wrote_cancel = active.process.write(&json!({"event": "cancel"})).is_ok();
+        active.process.input.take();
+        if wrote_cancel {
+            let end = Instant::now() + Duration::from_millis(800);
+            while Instant::now() < end && active.process.child.try_wait().ok().flatten().is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    active.process.stop();
+}
+fn append_error(errors: &mut String, line: &str) {
+    errors.push_str(line);
+    errors.push('\n');
+    if errors.len() > 16_384 {
+        *errors = errors
+            .chars()
+            .rev()
+            .take(8192)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+    }
 }
 fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) -> Result<()> {
     let remote = config.ssh_host.is_some();
@@ -155,74 +269,108 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
         command.arg("models");
         Process::spawn(command)?
     };
-    let mut text = String::new();
-    let mut errors = String::new();
-    let deadline = Instant::now() + Duration::from_secs(90);
     let mut deferred = Vec::new();
-    let mut heartbeat = Instant::now();
-    loop {
-        while let Ok(command) = rx.try_recv() {
-            match command {
-                AgentCommand::Shutdown => return Ok(()),
-                AgentCommand::Cancel => {
-                    deferred.retain(|c| !matches!(c, AgentCommand::Prompt(_)));
-                    tx.send(AgentEvent::Completed("cancelled".into()));
-                }
-                command => deferred.push(command),
-            }
-        }
-        while let Ok(line) = process.lines.try_recv() {
-            match line {
-                Line::Out(line) => {
-                    if let Some(path) = line.strip_prefix("QUASAR_AGY_EXECUTABLE=") {
-                        tx.send(AgentEvent::Executable(path.into()));
-                    } else {
-                        text.push_str(&line);
-                        text.push('\n');
+    let mut shutdown_requested = false;
+    let output = collect_one_shot(
+        &mut process,
+        remote,
+        Duration::from_secs(90),
+        "Истекло время загрузки моделей agy",
+        || {
+            while let Ok(command) = rx.try_recv() {
+                match command {
+                    AgentCommand::Shutdown => {
+                        shutdown_requested = true;
+                        return true;
                     }
+                    AgentCommand::Cancel => {
+                        deferred.retain(|c| !matches!(c, AgentCommand::Prompt(_)));
+                        tx.send(AgentEvent::Completed("cancelled".into()));
+                    }
+                    command => deferred.push(command),
                 }
-                Line::Err(line) => {
-                    errors.push_str(&line);
-                    errors.push('\n');
-                }
-                Line::End => process.end(),
             }
-        }
-        if process.drained() {
-            ensure!(
-                process.child.wait()?.success(),
-                "Не удалось загрузить модели agy: {errors}"
-            );
-            break;
-        }
-        if remote && heartbeat.elapsed() >= Duration::from_secs(1) {
-            let _ = process.write(&json!({"event":"heartbeat"}));
-            heartbeat = Instant::now();
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "Истекло время загрузки моделей agy"
-        );
-        thread::sleep(Duration::from_millis(25));
+            false
+        },
+    )?;
+    if shutdown_requested {
+        return Ok(());
     }
-    let catalog = Catalog::parse(&text).with_context(|| errors.clone())?;
+    let Some(output) = output else {
+        return Ok(());
+    };
+    if let Some(path) = output.executable {
+        tx.send(AgentEvent::Executable(path));
+    }
+    ensure!(
+        output.status.success(),
+        "Не удалось загрузить модели agy: {}",
+        output.stderr
+    );
+    let catalog = Catalog::parse(&output.stdout).with_context(|| output.stderr.clone())?;
     if !["review", "policy"].contains(&config.mode.as_str()) {
         config.mode = "review".into();
     }
     tx.send(AgentEvent::Config(
         catalog.config(config.model.as_deref(), &config.mode),
     ));
+    let mut mailbox = if remote {
+        None
+    } else if let Some(dir) = config.hook_dir.clone() {
+        Some(Mailbox::open(dir, &config.hook_executable)?)
+    } else {
+        Some(Mailbox::create(&config.hook_executable)?)
+    };
+    let mut session: Option<Session> = None;
+    let mut session_allowed_tools: HashSet<String> = HashSet::new();
     let mut deferred = deferred.into_iter();
     loop {
+        if let Some(mailbox) = &mut mailbox {
+            let _ = mailbox.heartbeat_if_due();
+        }
+        if let Some(active) = &mut session {
+            let mut alive = true;
+            while let Ok(line) = active.process.lines.try_recv() {
+                match line {
+                    Line::Out(line) => {
+                        if let Some(path) = line.strip_prefix("QUASAR_AGY_EXECUTABLE=") {
+                            tx.send(AgentEvent::Executable(path.into()));
+                        }
+                    }
+                    Line::Err(line) => append_error(&mut active.errors, &line),
+                    Line::End => active.process.end(),
+                }
+            }
+            if active.process.drained() || active.process.child.try_wait().ok().flatten().is_some()
+            {
+                alive = false;
+            } else if remote && active.heartbeat.elapsed() >= Duration::from_secs(1) {
+                if active
+                    .process
+                    .write(&json!({"event": "heartbeat"}))
+                    .is_err()
+                {
+                    alive = false;
+                }
+                active.heartbeat = Instant::now();
+            }
+            if !alive {
+                session = None;
+            }
+        }
         let command = match deferred.next() {
             Some(command) => command,
-            None => match rx.recv() {
+            None => match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(command) => command,
-                Err(_) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
         };
         match command {
-            AgentCommand::Shutdown => break,
+            AgentCommand::Shutdown => {
+                stop_session(&mut session, remote);
+                break;
+            }
             AgentCommand::Configure(id, value) => {
                 let result = if id == "mode" {
                     if ["review", "policy"].contains(&value.as_str()) {
@@ -236,6 +384,7 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
                 };
                 match result {
                     Ok(()) => {
+                        stop_session(&mut session, remote);
                         tx.send(AgentEvent::Config(
                             catalog.config(config.model.as_deref(), &config.mode),
                         ));
@@ -245,19 +394,37 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
                     }
                 }
             }
-            AgentCommand::Prompt(prompt) => match turn(&mut config, &catalog, prompt, rx, tx) {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(error) => {
-                    tx.send(AgentEvent::Error(format!("{error:#}")));
+            AgentCommand::Prompt(prompt) => {
+                match turn(
+                    &mut config,
+                    &catalog,
+                    &mut session,
+                    &mut mailbox,
+                    &mut session_allowed_tools,
+                    prompt,
+                    rx,
+                    tx,
+                ) {
+                    Ok(true) => {
+                        stop_session(&mut session, remote);
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        crate::diagnostics::log_error("cli", &format!("{error:#}"));
+                        stop_session(&mut session, remote);
+                        tx.send(AgentEvent::Error(format!("{error:#}")));
+                    }
                 }
-            },
+            }
             AgentCommand::Cancel => {
+                stop_session(&mut session, remote);
                 tx.send(AgentEvent::Completed("cancelled".into()));
             }
             _ => {}
         }
     }
+    stop_session(&mut session, remote);
     Ok(())
 }
 
@@ -274,79 +441,97 @@ fn reply(
     }
     Ok(())
 }
+#[allow(clippy::too_many_arguments)]
 fn turn(
     config: &mut LaunchConfig,
     catalog: &Catalog,
+    session: &mut Option<Session>,
+    mailbox: &mut Option<Mailbox>,
+    session_allowed_tools: &mut HashSet<String>,
     prompt: String,
     rx: &Receiver<AgentCommand>,
     tx: &EventSender,
 ) -> Result<bool> {
     let remote = config.ssh_host.is_some();
-    let mut mailbox = if remote {
-        None
-    } else {
-        Some(Mailbox::create(&config.hook_executable)?)
-    };
-    let mut process = if remote {
-        remote_process(
-            config,
-            "turn",
-            config.model.as_deref(),
-            config.session_id.as_deref(),
-            Some(&prompt),
-        )?
-    } else {
-        let mut command = local_command(config);
-        command.args([
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ]);
-        command
-            .arg("--add-dir")
-            .arg(mailbox.as_ref().unwrap().path());
-        for folder in config.folders.iter().filter(|f| **f != config.cwd) {
-            command.arg("--add-dir").arg(folder);
-        }
-        if let Some(session) = &config.session_id {
-            command.arg("--conversation").arg(session);
-        }
-        if let Some(model) = &config.model {
-            command.arg("--model").arg(model);
-        }
-        if config.mode == "review" {
-            command
-                .arg("--settings")
-                .arg(r#"{"agentMode":"accept-edits","toolPermission":"request-review"}"#);
-        }
-        let mut process = Process::spawn(command)?;
-        process.write(&json!({"event":"user","message":{"content":prompt}}))?;
-        process.input.take();
-        process
-    };
-    let mut decoder = Decoder::new(config.session_id.clone());
-    let mut ready = false;
-    let mut durable = false;
-    let mut root_granted = false;
+    if let Some(mailbox) = mailbox.as_mut() {
+        mailbox.heartbeat()?;
+    }
+    let message = json!({"event": "user", "message": {"content": prompt}});
+    if session.is_none() {
+        *session = Some(spawn_session(config, mailbox)?);
+    }
+    if session.as_mut().unwrap().process.write(&message).is_err() {
+        stop_session(session, remote);
+        *session = Some(spawn_session(config, mailbox)?);
+        session.as_mut().unwrap().process.write(&message)?;
+    }
     let mut pending: HashMap<String, Value> = HashMap::new();
+    let result = turn_loop(
+        config,
+        catalog,
+        session,
+        mailbox,
+        session_allowed_tools,
+        rx,
+        tx,
+        &mut pending,
+    );
+    if result.is_err() {
+        if let Some(active) = session.as_mut() {
+            for (id, payload) in pending.drain() {
+                let _ = reply(
+                    &mut active.process,
+                    mailbox,
+                    &id,
+                    &hooks::fallback(&payload),
+                );
+            }
+        }
+        stop_session(session, remote);
+    }
+    result
+}
+#[allow(clippy::too_many_arguments)]
+fn turn_loop(
+    config: &mut LaunchConfig,
+    catalog: &Catalog,
+    session: &mut Option<Session>,
+    mailbox: &mut Option<Mailbox>,
+    session_allowed_tools: &mut HashSet<String>,
+    rx: &Receiver<AgentCommand>,
+    tx: &EventSender,
+    pending: &mut HashMap<String, Value>,
+) -> Result<bool> {
+    let remote = config.ssh_host.is_some();
+    let active = session.as_mut().unwrap();
+    active.root_granted = false;
+    active.errors.clear();
+    let mut decoder = Decoder::new(config.session_id.clone());
     let mut mediated: HashSet<(String, u64)> = HashSet::new();
     let mut terminal = None;
-    let mut terminal_at = None;
-    let mut errors = String::new();
     let started = Instant::now();
-    let mut heartbeat = Instant::now();
     loop {
         let mut incoming_hooks = Vec::new();
-        while let Ok(line) = process.lines.try_recv() {
+        while let Ok(line) = active.process.lines.try_recv() {
             match line {
                 Line::Out(line) => {
                     if let Some(path) = line.strip_prefix("QUASAR_AGY_EXECUTABLE=") {
                         tx.send(AgentEvent::Executable(path.into()));
                         continue;
                     }
-                    let value: Value =
-                        serde_json::from_str(&line).context("Некорректный JSON от agy")?;
+                    let value: Value = match serde_json::from_str(&line) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                crate::diagnostics::log_warn(
+                                    "cli",
+                                    &format!("Игнорируем не-JSON строку stdout: {trimmed}"),
+                                );
+                            }
+                            continue;
+                        }
+                    };
                     if let Some(hook) = value.get("quasar_hook") {
                         incoming_hooks.push((
                             hook["id"].as_str().context("Нет ID hook")?.to_owned(),
@@ -375,7 +560,6 @@ fn turn(
                         match event {
                             AgentEvent::Completed(_) | AgentEvent::Error(_) => {
                                 terminal = Some(event);
-                                terminal_at = Some(Instant::now());
                             }
                             event => {
                                 tx.send(event);
@@ -383,35 +567,22 @@ fn turn(
                         }
                     }
                     // Only the stream's authoritative init may establish the saved root identity.
-                    if value["event"] == "init" && !ready {
-                        let session = decoder.session.clone().context("Нет ID init agy")?;
-                        config.session_id = Some(session.clone());
-                        ready = true;
+                    if value["event"] == "init" && !active.ready {
+                        let sid = decoder.session.clone().context("Нет ID init agy")?;
+                        config.session_id = Some(sid.clone());
+                        active.ready = true;
                         tx.send(AgentEvent::Ready {
-                            session_id: session,
+                            session_id: sid,
                             config: catalog.config(config.model.as_deref(), &config.mode),
                         });
                     }
                 }
-                Line::Err(line) => {
-                    errors.push_str(&line);
-                    errors.push('\n');
-                    if errors.len() > 16_384 {
-                        errors = errors
-                            .chars()
-                            .rev()
-                            .take(8192)
-                            .collect::<String>()
-                            .chars()
-                            .rev()
-                            .collect();
-                    }
-                }
-                Line::End => process.end(),
+                Line::Err(line) => append_error(&mut active.errors, &line),
+                Line::End => active.process.end(),
             }
         }
-        if let Some(mailbox) = &mut mailbox {
-            mailbox.heartbeat()?;
+        if let Some(mailbox) = mailbox.as_mut() {
+            mailbox.heartbeat_if_due()?;
             incoming_hooks.extend(mailbox.requests()?);
         }
         for (id, payload) in incoming_hooks {
@@ -420,16 +591,29 @@ fn turn(
                     pending.insert(id, payload);
                 }
                 Some("PreToolUse") => {
-                    if !root_granted || !durable {
-                        reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
+                    if !active.root_granted || !active.durable {
+                        reply(
+                            &mut active.process,
+                            mailbox,
+                            &id,
+                            &hooks::fallback(&payload),
+                        )?;
                         bail!("hook действия получен до подтверждения корневой сессии");
                     }
                     let tool = &payload["toolCall"];
                     let name = tool["name"].as_str().unwrap_or("Действие агента");
-                    if config.mode == "policy" || read_only_tool(name) {
+                    if session_allowed_tools.contains(name) {
                         reply(
-                            &mut process,
-                            &mut mailbox,
+                            &mut active.process,
+                            mailbox,
+                            &id,
+                            &json!({"decision":"auto_approve","reason":"Решение пользователя Quasar"}),
+                        )?;
+                        record_mediated(&mut mediated, &payload);
+                    } else if config.mode == "policy" || read_only_tool(name) {
+                        reply(
+                            &mut active.process,
+                            mailbox,
                             &id,
                             &json!({"decision":"allow"}),
                         )?;
@@ -446,6 +630,11 @@ fn turn(
                                     is_primary: true,
                                 },
                                 PermissionOption {
+                                    id: "allow_session".into(),
+                                    name: "Разрешить в этом чате".into(),
+                                    is_primary: false,
+                                },
+                                PermissionOption {
                                     id: "reject_once".into(),
                                     name: "Отклонить".into(),
                                     is_primary: false,
@@ -456,16 +645,21 @@ fn turn(
                     }
                 }
                 _ => {
-                    reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
+                    reply(
+                        &mut active.process,
+                        mailbox,
+                        &id,
+                        &hooks::fallback(&payload),
+                    )?;
                 }
             }
         }
         while let Ok(command) = rx.try_recv() {
             match command {
-                AgentCommand::SessionPersisted(session)
-                    if ready && decoder.session.as_deref() == Some(&session) =>
+                AgentCommand::SessionPersisted(sid)
+                    if active.ready && decoder.session.as_deref() == Some(&sid) =>
                 {
-                    durable = true;
+                    active.durable = true;
                 }
                 AgentCommand::Permission(id, option) => {
                     if pending
@@ -473,14 +667,19 @@ fn turn(
                         .is_some_and(|p| p["hookEventName"] == "PreToolUse")
                     {
                         let payload = pending.remove(&id).unwrap();
-                        let decision = if option.as_deref() == Some("allow_once") {
-                            "auto_approve"
-                        } else {
-                            "deny"
+                        let decision = match option.as_deref() {
+                            Some("allow_once") => "auto_approve",
+                            Some("allow_session") => {
+                                if let Some(name) = payload["toolCall"]["name"].as_str() {
+                                    session_allowed_tools.insert(name.to_owned());
+                                }
+                                "auto_approve"
+                            }
+                            _ => "deny",
                         };
                         reply(
-                            &mut process,
-                            &mut mailbox,
+                            &mut active.process,
+                            mailbox,
                             &id,
                             &json!({"decision":decision,"reason":"Решение пользователя Quasar"}),
                         )?;
@@ -489,17 +688,14 @@ fn turn(
                 }
                 AgentCommand::Cancel | AgentCommand::Shutdown => {
                     for (id, payload) in pending.drain() {
-                        let _ = reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload));
+                        let _ = reply(
+                            &mut active.process,
+                            mailbox,
+                            &id,
+                            &hooks::fallback(&payload),
+                        );
                     }
-                    if remote {
-                        let _ = process.write(&json!({"event":"cancel"}));
-                        process.input.take();
-                        let end = Instant::now() + Duration::from_secs(3);
-                        while Instant::now() < end && process.child.try_wait()?.is_none() {
-                            thread::sleep(Duration::from_millis(20));
-                        }
-                    }
-                    process.stop();
+                    stop_session(session, remote);
                     tx.send(AgentEvent::Completed("cancelled".into()));
                     return Ok(matches!(command, AgentCommand::Shutdown));
                 }
@@ -516,7 +712,7 @@ fn turn(
                 _ => {}
             }
         }
-        if ready && durable {
+        if active.ready && active.durable {
             // Release the root first. Only afterwards may hooks from its child agents proceed.
             let root: Vec<_> = pending
                 .iter()
@@ -528,8 +724,8 @@ fn turn(
                 .collect();
             for id in root {
                 pending.remove(&id);
-                reply(&mut process, &mut mailbox, &id, &json!({}))?;
-                root_granted = true;
+                reply(&mut active.process, mailbox, &id, &json!({}))?;
+                active.root_granted = true;
             }
             let children: Vec<_> = pending
                 .iter()
@@ -538,44 +734,45 @@ fn turn(
                 .collect();
             for id in children {
                 let payload = pending.remove(&id).unwrap();
-                if !root_granted {
-                    reply(&mut process, &mut mailbox, &id, &hooks::fallback(&payload))?;
+                if !active.root_granted {
+                    reply(
+                        &mut active.process,
+                        mailbox,
+                        &id,
+                        &hooks::fallback(&payload),
+                    )?;
                     bail!("hook относится к другой корневой сессии agy");
                 }
-                reply(&mut process, &mut mailbox, &id, &json!({}))?;
+                reply(&mut active.process, mailbox, &id, &json!({}))?;
             }
         }
-        if remote && heartbeat.elapsed() >= Duration::from_secs(1) {
-            let _ = process.write(&json!({"event":"heartbeat"}));
-            heartbeat = Instant::now();
+        if remote && active.heartbeat.elapsed() >= Duration::from_secs(1) {
+            let _ = active.process.write(&json!({"event":"heartbeat"}));
+            active.heartbeat = Instant::now();
         }
-        if process.drained() {
-            let status = process.child.wait()?;
-            let terminal = terminal.context(format!(
-                "agy завершился без результата ({status}): {}",
-                errors.trim()
-            ))?;
+        if let Some(terminal) = terminal.take() {
             if matches!(&terminal, AgentEvent::Completed(reason) if reason != "cancelled") {
                 ensure!(
-                    status.success(),
-                    "agy завершился с ошибкой после результата: {status}: {errors}"
-                );
-                ensure!(
-                    root_granted && durable,
+                    active.root_granted && active.durable,
                     "agy завершил ход без подтверждённого корневого hook Quasar"
                 );
             }
-            // Publishing completion makes the UI writable, so do it only after transport teardown.
+            if matches!(&terminal, AgentEvent::Error(_)) {
+                stop_session(session, remote);
+            }
             tx.send(terminal);
             break;
         }
+        if active.process.drained() {
+            let status = active.process.child.wait()?;
+            let errors = active.errors.trim().to_owned();
+            *session = None;
+            bail!("agy завершился без результата ({status}): {errors}");
+        }
         ensure!(
-            terminal_at.is_none_or(|at| at.elapsed() < Duration::from_secs(8)),
-            "agy не завершил процесс после результата"
-        );
-        ensure!(
-            root_granted || decoder.finished || started.elapsed() < Duration::from_secs(90),
-            "agy не подключил hook Quasar за 90 секунд: {errors}"
+            active.root_granted || decoder.finished || started.elapsed() < Duration::from_secs(90),
+            "agy не подключил hook Quasar за 90 секунд: {}",
+            active.errors
         );
         thread::sleep(Duration::from_millis(25));
     }
@@ -583,14 +780,7 @@ fn turn(
 }
 
 fn read_only_tool(name: &str) -> bool {
-    [
-        "read_file",
-        "view_file",
-        "list_dir",
-        "find_by_name",
-        "grep_search",
-    ]
-    .contains(&name)
+    crate::format::is_read_only_tool(name)
 }
 fn record_mediated(steps: &mut HashSet<(String, u64)>, payload: &Value) {
     if let (Some(session), Some(step)) = (

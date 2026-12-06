@@ -134,6 +134,8 @@ pub struct Chat {
     pub archived: bool,
     pub folders: Vec<String>,
     pub ssh_host: Option<String>,
+    #[serde(default)]
+    pub context_handoff: Option<String>,
 }
 
 impl Chat {
@@ -147,6 +149,15 @@ impl Chat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessageTurnSummary {
+    pub duration_ms: u64,
+    pub tool_count: usize,
+    #[serde(default)]
+    pub model_label: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Message {
     pub id: String,
     pub chat_id: String,
@@ -154,6 +165,12 @@ pub struct Message {
     pub text: String,
     pub status: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub tool_duration_ms: Option<u64>,
+    #[serde(default)]
+    pub turn_summary: Option<MessageTurnSummary>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -173,6 +190,8 @@ pub struct Workspace {
     pub show_archived: bool,
     #[serde(default)]
     pub split_chat: Option<String>,
+    #[serde(default)]
+    pub split_width: Option<f32>,
     #[serde(default)]
     pub templates: Vec<PromptTemplate>,
     #[serde(default)]
@@ -368,6 +387,7 @@ impl Workspace {
             archived: false,
             folders: project.folders.clone(),
             ssh_host: project.ssh_host.clone(),
+            context_handoff: None,
         });
         self.selected_chat = Some(id.clone());
         Ok(id)
@@ -394,6 +414,19 @@ impl Workspace {
             ["user", "assistant", "tool", "system"].contains(&role),
             "Неизвестный тип сообщения"
         );
+        ensure!(
+            [
+                "pending",
+                "streaming",
+                "in_progress",
+                "complete",
+                "interrupted",
+                "error",
+                "failed"
+            ]
+            .contains(&status),
+            "Неизвестный статус сообщения"
+        );
         let id = Uuid::new_v4().to_string();
         let ts = now();
         self.messages.push(Message {
@@ -403,6 +436,9 @@ impl Workspace {
             text: text.into(),
             status: status.into(),
             created_at: ts,
+            thinking: None,
+            tool_duration_ms: None,
+            turn_summary: None,
         });
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.last_activity_at = ts;
@@ -412,6 +448,10 @@ impl Workspace {
 
     pub fn clamped_sidebar_width(&self) -> f32 {
         self.sidebar_width.unwrap_or(294.0).clamp(220.0, 520.0)
+    }
+
+    pub fn clamped_split_width(&self) -> f32 {
+        self.split_width.unwrap_or(460.0).clamp(300.0, 760.0)
     }
 
     pub fn toggle_pin_chat(&mut self, id: &str) -> Result<bool> {
@@ -530,6 +570,17 @@ impl Workspace {
             idx += 1;
             keep
         });
+        let remaining: Vec<Message> = self
+            .messages
+            .iter()
+            .filter(|m| m.chat_id == chat_id)
+            .cloned()
+            .collect();
+        let handoff = build_context_handoff(&remaining);
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            chat.session_id = None;
+            chat.context_handoff = handoff;
+        }
         Ok(removed)
     }
 
@@ -571,6 +622,8 @@ impl Workspace {
         let new_id = Uuid::new_v4().to_string();
         let ts = now();
         let base_title: String = source.title.chars().take(145).collect();
+        let copied = &source_msgs[..=pos];
+        let handoff = build_context_handoff(copied);
         self.chats.push(Chat {
             id: new_id.clone(),
             project_id: source.project_id,
@@ -586,8 +639,9 @@ impl Workspace {
             archived: false,
             folders: source.folders,
             ssh_host: source.ssh_host,
+            context_handoff: handoff,
         });
-        for msg in &source_msgs[..=pos] {
+        for msg in copied {
             self.messages.push(Message {
                 id: Uuid::new_v4().to_string(),
                 chat_id: new_id.clone(),
@@ -595,10 +649,25 @@ impl Workspace {
                 text: msg.text.clone(),
                 status: msg.status.clone(),
                 created_at: msg.created_at,
+                thinking: msg.thinking.clone(),
+                tool_duration_ms: msg.tool_duration_ms,
+                turn_summary: msg.turn_summary.clone(),
             });
         }
         self.selected_chat = Some(new_id.clone());
         Ok(new_id)
+    }
+
+    pub fn take_prompt_with_handoff(&mut self, chat_id: &str, prompt: &str) -> String {
+        let handoff = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == chat_id)
+            .and_then(|c| c.context_handoff.take());
+        match handoff {
+            Some(ctx) if !ctx.is_empty() => format!("{ctx}\n\n{prompt}"),
+            _ => prompt.to_owned(),
+        }
     }
 
     pub fn remove_project(&mut self, id: &str) -> Result<Vec<String>> {
@@ -693,17 +762,24 @@ impl Workspace {
         Ok(())
     }
     pub fn validate(&self) -> Result<()> {
-        let mut ids = HashSet::new();
+        let mut ids = HashSet::with_capacity(
+            self.groups.len() + self.projects.len() + self.chats.len() + self.messages.len(),
+        );
+        let mut group_ids = HashSet::with_capacity(self.groups.len());
         for group in &self.groups {
             valid_name(&group.name)?;
             ensure!(
                 !group.id.is_empty() && ids.insert(&group.id),
                 "Повторяющийся идентификатор группы"
             );
+            group_ids.insert(group.id.as_str());
         }
+        let mut project_ids = HashSet::with_capacity(self.projects.len());
         for project in &self.projects {
             valid_name(&project.name)?;
-            self.check_group(project.group_id.as_deref())?;
+            if let Some(gid) = project.group_id.as_deref() {
+                ensure!(group_ids.contains(gid), "Группа не найдена");
+            }
             ensure!(
                 !project.id.is_empty() && ids.insert(&project.id),
                 "Повторяющийся идентификатор проекта"
@@ -712,7 +788,9 @@ impl Workspace {
             if let Some(host) = &project.ssh_host {
                 crate::cli::env::validate_ssh_target(host, &project.folders[0], &project.folders)?;
             }
+            project_ids.insert(project.id.as_str());
         }
+        let mut chat_ids = HashSet::with_capacity(self.chats.len());
         for chat in &self.chats {
             valid_name(&chat.title)?;
             ensure!(
@@ -720,13 +798,14 @@ impl Workspace {
                 "Повторяющийся идентификатор чата"
             );
             ensure!(
-                self.projects.iter().any(|p| p.id == chat.project_id),
+                project_ids.contains(chat.project_id.as_str()),
                 "Чат ссылается на отсутствующий проект"
             );
             ensure!(!chat.folders.is_empty(), "Чат без рабочего окружения");
             if let Some(host) = &chat.ssh_host {
                 crate::cli::env::validate_ssh_target(host, &chat.folders[0], &chat.folders)?;
             }
+            chat_ids.insert(chat.id.as_str());
         }
         for message in &self.messages {
             ensure!(
@@ -734,24 +813,53 @@ impl Workspace {
                 "Повторяющийся идентификатор сообщения"
             );
             ensure!(
-                self.chats.iter().any(|c| c.id == message.chat_id),
+                chat_ids.contains(message.chat_id.as_str()),
                 "Сообщение ссылается на отсутствующий чат"
             );
         }
         if let Some(selected) = &self.selected_chat {
             ensure!(
-                self.chats.iter().any(|c| &c.id == selected),
+                chat_ids.contains(selected.as_str()),
                 "Выбранный чат отсутствует"
             );
         }
         if let Some(split) = &self.split_chat {
             ensure!(
-                self.chats.iter().any(|c| &c.id == split),
+                chat_ids.contains(split.as_str()),
                 "Дополнительный чат отсутствует"
             );
         }
         Ok(())
     }
+}
+
+fn build_context_handoff(messages: &[Message]) -> Option<String> {
+    let relevant: Vec<&Message> = messages
+        .iter()
+        .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && !m.text.trim().is_empty())
+        .collect();
+    if relevant.is_empty() {
+        return None;
+    }
+    let start = relevant.len().saturating_sub(12);
+    let mut out =
+        String::from("[Контекст предыдущего диалога из Quasar — продолжите с этого места]:\n");
+    const MAX_CHARS: usize = 6000;
+    for msg in &relevant[start..] {
+        let role = if msg.role == "user" {
+            "Пользователь"
+        } else {
+            "Ассистент"
+        };
+        let body: String = msg.text.trim().chars().take(1200).collect();
+        let entry = format!("\n{role}: {body}");
+        if out.chars().count() + entry.chars().count() > MAX_CHARS {
+            break;
+        }
+        out.push_str(&entry);
+    }
+    out.push_str("\n\n[Новое сообщение пользователя]:");
+    Some(out)
 }
 
 pub fn valid_name(name: &str) -> Result<String> {

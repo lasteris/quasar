@@ -235,7 +235,10 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .id(SharedString::from(format!("group-toggle-{}", label)))
+                            .id(SharedString::from(format!(
+                                "group-toggle-{}",
+                                group_id.as_deref().unwrap_or("root")
+                            )))
                             .flex_1()
                             .px_2()
                             .py_2()

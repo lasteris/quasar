@@ -2,7 +2,16 @@ use quasar::cli::{AgentEvent, AgentHandle, ConfigControl, PermissionRequest};
 use std::{
     collections::{HashMap, VecDeque},
     sync::mpsc,
+    time::{Duration, Instant},
 };
+
+#[derive(Clone)]
+pub(super) struct TurnSummary {
+    pub duration: Duration,
+    pub tool_count: usize,
+    pub model_label: Option<String>,
+    pub status: String,
+}
 
 #[derive(Default)]
 pub(super) struct LiveChat {
@@ -18,6 +27,14 @@ pub(super) struct LiveChat {
     pub pending_session_save: Option<(u64, String)>,
     pub unread: bool,
     pub queued_prompts: VecDeque<String>,
+    pub turn_started_at: Option<Instant>,
+    pub phase: String,
+    pub thinking_text: String,
+    pub thinking_active: bool,
+    pub thinking_by_answer: HashMap<String, String>,
+    pub tool_started_at: HashMap<String, Instant>,
+    pub tool_durations: HashMap<String, Duration>,
+    pub turn_summaries: HashMap<String, TurnSummary>,
 }
 
 pub(super) struct PendingTurn {

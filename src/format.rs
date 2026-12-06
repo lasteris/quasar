@@ -193,18 +193,86 @@ pub fn format_timestamp(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }
-    let secs = ms / 1000;
+    let offset = local_utc_offset_seconds();
+    let secs = ms / 1000 + offset;
     let days = secs.div_euclid(86_400);
     let secs_of_day = secs.rem_euclid(86_400);
     let hour = secs_of_day / 3600;
     let minute = (secs_of_day % 3600) / 60;
-    let now_days = (crate::model::now() / 1000).div_euclid(86_400);
+    let now_days = (crate::model::now() / 1000 + offset).div_euclid(86_400);
     if days == now_days {
         format!("{hour:02}:{minute:02}")
     } else {
         let (_, month, day) = civil_from_days(days);
         format!("{day:02}.{month:02} {hour:02}:{minute:02}")
     }
+}
+
+pub fn format_timestamp_full(ms: i64) -> String {
+    if ms <= 0 {
+        return "0000-00-00 00:00:00".into();
+    }
+    let secs = ms / 1000 + local_utc_offset_seconds();
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+#[cfg(windows)]
+fn local_utc_offset_seconds() -> i64 {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[repr(C)]
+        struct TimeZoneInformation {
+            bias: i32,
+            standard_name: [u16; 32],
+            standard_date: SystemTimeWin,
+            standard_bias: i32,
+            daylight_name: [u16; 32],
+            daylight_date: SystemTimeWin,
+            daylight_bias: i32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetTimeZoneInformation(lp_time_zone_information: *mut TimeZoneInformation) -> u32;
+        }
+        let mut tzi = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+        // SAFETY: GetTimeZoneInformation writes into the provided valid pointer.
+        let mode = unsafe { GetTimeZoneInformation(tzi.as_mut_ptr()) };
+        if mode == u32::MAX {
+            return 0;
+        }
+        // SAFETY: GetTimeZoneInformation succeeded and initialized `tzi`.
+        let tzi = unsafe { tzi.assume_init() };
+        // TIME_ZONE_ID_DAYLIGHT == 2, TIME_ZONE_ID_STANDARD == 1
+        let extra = match mode {
+            2 => tzi.daylight_bias,
+            1 => tzi.standard_bias,
+            _ => 0,
+        };
+        // Windows Bias is UTC = local + bias (in minutes), so local = UTC - bias.
+        -(i64::from(tzi.bias) + i64::from(extra)) * 60
+    })
+}
+
+#[cfg(not(windows))]
+fn local_utc_offset_seconds() -> i64 {
+    0
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
@@ -254,13 +322,53 @@ pub fn parse_git_changed_files(output: &str) -> Vec<GitChangedFile> {
         if line.starts_with("## ") || line.len() < 4 {
             continue;
         }
+        if !line.is_char_boundary(2) || !line.is_char_boundary(3) {
+            continue;
+        }
         let status = line[..2].trim().to_owned();
-        let path = line[3..].trim().to_owned();
+        let raw_path = line[3..].trim();
+        // Handle renames/copies: `R  old -> new` or `C  old -> new`
+        let effective = if status.starts_with('R') || status.starts_with('C') {
+            raw_path
+                .rsplit_once(" -> ")
+                .map(|(_, dest)| dest)
+                .unwrap_or(raw_path)
+        } else {
+            raw_path
+        };
+        let path = unquote_git_path(effective);
         if !path.is_empty() {
             files.push(GitChangedFile { status, path });
         }
     }
     files
+}
+
+fn unquote_git_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return trimmed.to_owned();
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub fn extract_slash_command(text: &str) -> Option<String> {
@@ -299,6 +407,326 @@ pub fn parse_git_status_output(output: &str) -> Option<GitStatus> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCategory {
+    Read,
+    Search,
+    Edit,
+    Write,
+    Run,
+    Subagent,
+    Other,
+}
+
+impl ToolCategory {
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Read => "READ",
+            Self::Search => "SEARCH",
+            Self::Edit => "EDIT",
+            Self::Write => "WRITE",
+            Self::Run => "RUN",
+            Self::Subagent => "AGENT",
+            Self::Other => "TOOL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Added,
+    Removed,
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolInfo {
+    pub summary: String,
+    pub category: ToolCategory,
+    pub badge: &'static str,
+    pub file_path: Option<String>,
+    pub command: Option<String>,
+    pub exit_code: Option<i64>,
+    pub output_peek: Vec<String>,
+    pub diff_lines: Vec<DiffLine>,
+    pub error: Option<String>,
+    pub raw_detail: Option<String>,
+}
+
+pub fn is_read_only_tool(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "read_file"
+            | "view_file"
+            | "view_file_outline"
+            | "view_code_item"
+            | "list_dir"
+            | "find_by_name"
+            | "grep_search"
+            | "search_web"
+            | "glob"
+            | "read"
+            | "find"
+            | "ripgrep"
+    )
+}
+
+pub fn classify_tool_name(name: &str) -> ToolCategory {
+    let lower = name.trim().to_lowercase();
+    if lower.starts_with("subagent")
+        || lower.contains("subagent")
+        || lower.contains("swarm")
+        || lower.contains("workflow")
+    {
+        ToolCategory::Subagent
+    } else if matches!(
+        lower.as_str(),
+        "run_command" | "command_status" | "send_command_input" | "bash" | "shell" | "exec"
+    ) || lower.contains("command")
+        || lower.contains("shell")
+    {
+        ToolCategory::Run
+    } else if matches!(
+        lower.as_str(),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" | "patch"
+    ) || lower.contains("edit")
+        || lower.contains("replace")
+    {
+        ToolCategory::Edit
+    } else if matches!(
+        lower.as_str(),
+        "write_file" | "write_to_file" | "create_file"
+    ) || lower.contains("write")
+    {
+        ToolCategory::Write
+    } else if matches!(
+        lower.as_str(),
+        "grep_search" | "find_by_name" | "search_web" | "ripgrep" | "glob" | "find"
+    ) || lower.contains("search")
+        || lower.contains("grep")
+        || lower.contains("find")
+    {
+        ToolCategory::Search
+    } else if matches!(
+        lower.as_str(),
+        "read_file" | "view_file" | "view_file_outline" | "list_dir" | "read"
+    ) || lower.contains("read")
+        || lower.contains("view")
+        || lower.contains("list")
+    {
+        ToolCategory::Read
+    } else {
+        ToolCategory::Other
+    }
+}
+
+pub fn format_duration_short(duration: std::time::Duration) -> String {
+    let secs = duration.as_secs_f64();
+    if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        let total = duration.as_secs();
+        let mins = total / 60;
+        let rem = total % 60;
+        format!("{mins}m {rem:02}s")
+    }
+}
+
+fn extract_json_block(detail: &str) -> Option<Value> {
+    let trimmed = detail.trim();
+    let body = trimmed
+        .strip_prefix("```json")
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    serde_json::from_str(body).ok()
+}
+
+pub fn extract_diff_lines_from_value(value: &Value) -> Vec<DiffLine> {
+    let mut lines = Vec::new();
+    let Some(map) = value.as_object() else {
+        return lines;
+    };
+    let params = map
+        .get("parameters")
+        .or_else(|| map.get("args"))
+        .and_then(Value::as_object)
+        .unwrap_or(map);
+
+    if let Some(diff_str) = map
+        .get("diff")
+        .or_else(|| params.get("diff"))
+        .and_then(Value::as_str)
+    {
+        for line in diff_str.lines().take(16) {
+            if line.starts_with('+') && !line.starts_with("+++") {
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Added,
+                    text: clip_text(line, 140),
+                });
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Removed,
+                    text: clip_text(line, 140),
+                });
+            } else if !line.is_empty() {
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Context,
+                    text: clip_text(line, 140),
+                });
+            }
+        }
+        return lines;
+    }
+
+    let push_pair = |target: Option<&str>, replacement: Option<&str>, out: &mut Vec<DiffLine>| {
+        if let Some(t) = target {
+            for line in t.lines().take(5) {
+                out.push(DiffLine {
+                    kind: DiffLineKind::Removed,
+                    text: format!("- {}", clip_text(line, 130)),
+                });
+            }
+        }
+        if let Some(r) = replacement {
+            for line in r.lines().take(5) {
+                out.push(DiffLine {
+                    kind: DiffLineKind::Added,
+                    text: format!("+ {}", clip_text(line, 130)),
+                });
+            }
+        }
+    };
+
+    if params.contains_key("Target") || params.contains_key("Replacement") {
+        push_pair(
+            params.get("Target").and_then(Value::as_str),
+            params.get("Replacement").and_then(Value::as_str),
+            &mut lines,
+        );
+    } else if let Some(edits) = params.get("Edits").and_then(Value::as_array) {
+        for edit in edits.iter().take(2) {
+            push_pair(
+                edit.get("Target").and_then(Value::as_str),
+                edit.get("Replacement").and_then(Value::as_str),
+                &mut lines,
+            );
+        }
+    } else if params.contains_key("old_string") || params.contains_key("new_string") {
+        push_pair(
+            params.get("old_string").and_then(Value::as_str),
+            params.get("new_string").and_then(Value::as_str),
+            &mut lines,
+        );
+    }
+    lines
+}
+
+fn parse_exit_code(map: &serde_json::Map<String, Value>, output: Option<&str>) -> Option<i64> {
+    if let Some(code) = map
+        .get("exit_code")
+        .or_else(|| map.get("exitCode"))
+        .and_then(Value::as_i64)
+    {
+        return Some(code);
+    }
+    let text = output?;
+    for line in text.lines().take(6) {
+        if let Some(rest) = line.strip_prefix("Command exited with code ")
+            && let Ok(code) = rest.trim().trim_end_matches('.').parse::<i64>()
+        {
+            return Some(code);
+        }
+    }
+    None
+}
+
+pub fn parse_tool_message(text: &str) -> ToolInfo {
+    let (summary, raw_detail) = split_tool_message(text);
+    let category = classify_tool_name(&summary);
+    let badge = category.badge();
+    let mut info = ToolInfo {
+        summary,
+        category,
+        badge,
+        file_path: None,
+        command: None,
+        exit_code: None,
+        output_peek: Vec::new(),
+        diff_lines: Vec::new(),
+        error: None,
+        raw_detail: raw_detail.clone(),
+    };
+    let Some(detail) = raw_detail.as_deref() else {
+        return info;
+    };
+    let Some(val) = extract_json_block(detail) else {
+        return info;
+    };
+    let Some(map) = val.as_object() else {
+        return info;
+    };
+    let params = map
+        .get("parameters")
+        .or_else(|| map.get("args"))
+        .and_then(Value::as_object)
+        .unwrap_or(map);
+
+    for key in ["CommandLine", "command", "cmd", "script"] {
+        if let Some(cmd) = params.get(key).and_then(Value::as_str)
+            && !cmd.trim().is_empty()
+        {
+            info.command = Some(cmd.trim().to_owned());
+            break;
+        }
+    }
+    for key in [
+        "Path",
+        "path",
+        "file_path",
+        "TargetFile",
+        "AbsolutePath",
+        "DirectoryPath",
+        "SearchPath",
+    ] {
+        if let Some(p) = params.get(key).and_then(Value::as_str)
+            && !p.trim().is_empty()
+        {
+            info.file_path = Some(p.trim().to_owned());
+            break;
+        }
+    }
+    let output_str = map
+        .get("output")
+        .or_else(|| map.get("stdout"))
+        .or_else(|| map.get("result"))
+        .and_then(Value::as_str);
+    info.exit_code = parse_exit_code(map, output_str);
+    if let Some(err) = map.get("error").and_then(Value::as_str)
+        && !err.trim().is_empty()
+    {
+        info.error = Some(clip_text(err.trim(), 220));
+    }
+    if let Some(out) = output_str {
+        let non_empty: Vec<String> = out
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty() && !l.starts_with("Command exited with code "))
+            .map(|l| clip_text(l, 140))
+            .collect();
+        let start = non_empty.len().saturating_sub(4);
+        info.output_peek = non_empty[start..].to_vec();
+    }
+    info.diff_lines = extract_diff_lines_from_value(&val);
+    info
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +739,9 @@ mod tests {
             text: text.into(),
             status: "complete".into(),
             created_at: 1_700_000_000_000,
+            thinking: None,
+            tool_duration_ms: None,
+            turn_summary: None,
         }
     }
 
@@ -377,5 +808,53 @@ mod tests {
         assert_eq!(files[0].path, "src/main.rs");
         assert_eq!(extract_slash_command("/rev"), Some("rev".into()));
         assert_eq!(extract_slash_command("/review now"), None);
+    }
+
+    #[test]
+    fn parses_tool_command_diff_and_duration() {
+        let raw = "run_command\n\n```json\n{\"parameters\":{\"CommandLine\":\"cargo test\"},\"output\":\"Command exited with code 0.\\nrunning 3 tests\\nok\"}\n```";
+        let info = parse_tool_message(raw);
+        assert_eq!(info.category, ToolCategory::Run);
+        assert_eq!(info.badge, "RUN");
+        assert_eq!(info.command.as_deref(), Some("cargo test"));
+        assert_eq!(info.exit_code, Some(0));
+        assert_eq!(info.output_peek, vec!["running 3 tests", "ok"]);
+
+        let edit_raw = "edit_file\n\n```json\n{\"parameters\":{\"Path\":\"src/main.rs\",\"Target\":\"old\",\"Replacement\":\"new\"}}\n```";
+        let edit_info = parse_tool_message(edit_raw);
+        assert_eq!(edit_info.category, ToolCategory::Edit);
+        assert_eq!(edit_info.file_path.as_deref(), Some("src/main.rs"));
+        assert_eq!(edit_info.diff_lines.len(), 2);
+        assert_eq!(edit_info.diff_lines[0].kind, DiffLineKind::Removed);
+        assert_eq!(edit_info.diff_lines[1].kind, DiffLineKind::Added);
+
+        assert_eq!(
+            format_duration_short(std::time::Duration::from_millis(420)),
+            "0.4s"
+        );
+        assert_eq!(
+            format_duration_short(std::time::Duration::from_secs(65)),
+            "1m 05s"
+        );
+    }
+
+    #[test]
+    fn parses_git_renames_quoted_paths_and_read_only_tools() {
+        let files = parse_git_changed_files(
+            "## main\nR  src/old.rs -> src/new.rs\n M \"dir/my \\\"file\\\".rs\"\n?? untracked.txt\n",
+        );
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].status, "R");
+        assert_eq!(files[0].path, "src/new.rs");
+        assert_eq!(files[1].path, "dir/my \"file\".rs");
+        assert_eq!(files[2].status, "??");
+        assert_eq!(files[2].path, "untracked.txt");
+
+        assert!(is_read_only_tool("read_file"));
+        assert!(is_read_only_tool("view_file_outline"));
+        assert!(is_read_only_tool("search_web"));
+        assert!(is_read_only_tool("glob"));
+        assert!(!is_read_only_tool("edit_file"));
+        assert!(!is_read_only_tool("run_command"));
     }
 }

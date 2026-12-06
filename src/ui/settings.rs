@@ -324,6 +324,17 @@ impl Shell {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.backup_database(cx);
                                                 })),
+                                        )
+                                        .child(
+                                            Button::new("open-logs-btn")
+                                                .icon(IconName::FolderOpen)
+                                                .label("Логи")
+                                                .ghost()
+                                                .small()
+                                                .tooltip("Открыть папку диагностических логов Quasar")
+                                                .on_click(|_, _, _| {
+                                                    workspace_tools::open_logs_folder();
+                                                }),
                                         ),
                                     ),
                             )

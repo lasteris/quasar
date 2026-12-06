@@ -1,15 +1,10 @@
 use crate::cli::{
-    process::{Line, Process},
+    process::{Process, collect_one_shot},
     ssh_arguments,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    process::Command,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, process::Command, time::Duration};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaBucket {
@@ -228,52 +223,28 @@ pub fn fetch(target: UsageTarget) -> Result<QuotaSnapshot> {
         process
     };
 
-    let mut text = String::new();
-    let mut errors = String::new();
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let mut heartbeat = Instant::now();
-    loop {
-        while let Ok(line) = process.lines.try_recv() {
-            match line {
-                Line::Out(line) => {
-                    if !line.starts_with("QUASAR_AGY_EXECUTABLE=") {
-                        text.push_str(&line);
-                        text.push('\n');
-                    }
-                }
-                Line::Err(line) => {
-                    errors.push_str(&line);
-                    errors.push('\n');
-                }
-                Line::End => process.end(),
-            }
+    let Some(output) = collect_one_shot(
+        &mut process,
+        remote,
+        Duration::from_secs(90),
+        "Истекло время загрузки лимитов agy",
+        || false,
+    )?
+    else {
+        bail!("Загрузка лимитов agy прервана");
+    };
+    if !output.status.success() {
+        if let Ok(parsed) = QuotaSnapshot::parse(&output.stdout) {
+            return Ok(parsed);
         }
-        if process.drained() {
-            let status = process.child.wait()?;
-            if !status.success() {
-                if let Ok(parsed) = QuotaSnapshot::parse(&text) {
-                    return Ok(parsed);
-                }
-                let detail = errors.trim();
-                if detail.is_empty() {
-                    bail!("Не удалось загрузить лимиты agy ({status})");
-                }
-                bail!("Не удалось загрузить лимиты agy: {detail}");
-            }
-            break;
+        let detail = output.stderr.trim();
+        if detail.is_empty() {
+            bail!("Не удалось загрузить лимиты agy ({})", output.status);
         }
-        if remote && heartbeat.elapsed() >= Duration::from_secs(1) {
-            let _ = process.write(&json!({"event": "heartbeat"}));
-            heartbeat = Instant::now();
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "Истекло время загрузки лимитов agy"
-        );
-        thread::sleep(Duration::from_millis(25));
+        bail!("Не удалось загрузить лимиты agy: {detail}");
     }
 
-    QuotaSnapshot::parse(&text).with_context(|| errors.trim().to_owned())
+    QuotaSnapshot::parse(&output.stdout).with_context(|| output.stderr.trim().to_owned())
 }
 
 fn extract_json(text: &str) -> Result<Value> {

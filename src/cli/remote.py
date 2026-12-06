@@ -48,18 +48,34 @@ print(json.dumps(result),flush=True)
 
 
 def terminate(process):
-    # The POSIX process group belongs to this relay, including command descendants.
-    if os.name == 'posix':
+    if process.stdin and not process.stdin.closed:
         try:
-            os.killpg(process.pid, signal.SIGTERM)
-            time.sleep(.15)
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            process.stdin.close()
+        except OSError:
             pass
-    elif process.poll() is None:
-        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=0x08000000)
+    if process.poll() is None:
+        try:
+            process.wait(timeout=0.2)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    # The POSIX process group belongs to this relay, including command descendants.
+    if process.poll() is None:
+        if os.name == 'posix':
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                time.sleep(.15)
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        else:
+            try:
+                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=0x08000000, timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     if process.poll() is None:
         process.kill()
     process.wait()
@@ -81,6 +97,8 @@ def main():
     def control():
         try:
             for line in sys.stdin:
+                if not line.strip():
+                    continue
                 incoming.put(('control', json.loads(line)))
         except Exception as error:
             incoming.put(('control_error', str(error)))
@@ -88,9 +106,20 @@ def main():
             incoming.put(('eof', None))
 
     threading.Thread(target=control, daemon=True).start()
-    with tempfile.TemporaryDirectory(prefix='quasar-cli-') as name:
-        directory = pathlib.Path(name)
-        (directory/'.agents').mkdir()
+    hook_id = config.get('hook_id')
+    if isinstance(hook_id, str) and hook_id and all(c.isalnum() or c in '-_' for c in hook_id):
+        temp_ctx = None
+        directory = pathlib.Path.home() / '.cache' / 'quasar' / 'hooks' / hook_id
+        directory.mkdir(parents=True, exist_ok=True)
+        for pattern in ('*.request', '*.response', '*.tmp', '*.reply-tmp'):
+            for stale in directory.glob(pattern):
+                stale.unlink(missing_ok=True)
+    else:
+        temp_ctx = tempfile.TemporaryDirectory(prefix='quasar-cli-')
+        directory = pathlib.Path(temp_ctx.name)
+    name = str(directory)
+    try:
+        (directory/'.agents').mkdir(exist_ok=True)
         hook = directory/'hook.py'
         hook.write_text(HOOK, encoding='utf-8')
         hook_args = [sys.executable, str(hook), name]
@@ -102,21 +131,23 @@ def main():
         (directory/'alive').write_text('alive')
         action = config['action']
         one_shot = action in ('catalog', 'usage')
+        persistent = action == 'session'
         if action == 'catalog':
             args = executable + ['models']
         elif action == 'usage':
             args = executable + ['usage', '--json']
         else:
             args = executable + [
-                '--input-format','stream-json','--output-format','stream-json','--add-dir',name]
+                '--input-format','stream-json','--output-format','stream-json','--add-dir',str(cwd)]
             for folder in config['folders']:
                 if folder != str(cwd): args.extend(['--add-dir',folder])
+            args.extend(['--add-dir',name])
             if config.get('session'): args.extend(['--conversation',config['session']])
             if config.get('model'): args.extend(['--model',config['model']])
             if config.get('mode', 'review') == 'review':
                 args.extend(['--settings',json.dumps({'agentMode':'accept-edits','toolPermission':'request-review'})])
         process = subprocess.Popen(args,cwd=str(cwd),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE,text=True,encoding='utf-8',start_new_session=True)
+                                   stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',start_new_session=True)
 
         def lines(stream, kind):
             try:
@@ -127,30 +158,50 @@ def main():
         readers = [threading.Thread(target=lines,args=(process.stdout,'out'),daemon=True),
                    threading.Thread(target=lines,args=(process.stderr,'err'),daemon=True)]
         for reader in readers: reader.start()
-        if not one_shot:
+        if not one_shot and not persistent:
             process.stdin.write(json.dumps({'event':'user','message':{'content':config['prompt']}})+'\n')
             process.stdin.flush()
-        process.stdin.close()
+            process.stdin.close()
+        elif one_shot:
+            process.stdin.close()
         pending = set()
         seen = set()
         ended = 0
         cancelled = False
         last_client = time.monotonic()
+        last_alive = 0.0
+        last_scan = 0.0
         try:
             while True:
-                if time.monotonic()-last_client > 12:
+                now_mono = time.monotonic()
+                if now_mono - last_client > 12:
                     cancelled = True
                     print('Quasar: client heartbeat expired',file=sys.stderr,flush=True)
                     break
-                os.utime(directory/'alive',None)
-                for path in directory.glob('*.request'):
-                    request_id = path.stem
-                    uuid.UUID(request_id)
-                    if request_id in seen: continue
-                    payload = json.loads(path.read_text(encoding='utf-8'))
-                    seen.add(request_id)
-                    pending.add(request_id)
-                    print(json.dumps({'quasar_hook':{'id':request_id,'payload':payload}}),flush=True)
+                if now_mono - last_alive >= 0.5:
+                    try:
+                        os.utime(directory/'alive', None)
+                    except OSError:
+                        (directory/'alive').write_text('alive')
+                    last_alive = now_mono
+                if now_mono - last_scan >= 0.04:
+                    last_scan = now_mono
+                    if len(seen) > 2048:
+                        seen = set(pending)
+                    for path in directory.glob('*.request'):
+                        request_id = path.stem
+                        try:
+                            uuid.UUID(request_id)
+                        except ValueError:
+                            continue
+                        if request_id in seen: continue
+                        try:
+                            payload = json.loads(path.read_text(encoding='utf-8'))
+                        except Exception:
+                            continue
+                        seen.add(request_id)
+                        pending.add(request_id)
+                        print(json.dumps({'quasar_hook':{'id':request_id,'payload':payload}}),flush=True)
                 try:
                     kind, value = incoming.get(timeout=.025)
                 except queue.Empty:
@@ -164,11 +215,21 @@ def main():
                 elif kind == 'stream_end':
                     ended += 1
                     if ended == 2:
-                        process.wait(timeout=2)
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            pass
                         break
+                elif kind == 'control' and value.get('event')=='user' and persistent:
+                    if not process.stdin.closed:
+                        try:
+                            process.stdin.write(json.dumps(value)+'\n')
+                            process.stdin.flush()
+                        except (OSError, BrokenPipeError):
+                            pass
                 elif kind == 'control' and value.get('event')=='hook_reply':
                     request_id=value.get('id')
-                    if request_id not in pending: continue
+                    if request_id not in pending or 'response' not in value: continue
                     pending.remove(request_id)
                     if not (directory/(request_id+'.request')).is_file(): continue
                     temp=directory/(request_id+'.reply-tmp')
@@ -178,14 +239,24 @@ def main():
             (directory/'alive').unlink(missing_ok=True)
             terminate(process)
             for reader in readers: reader.join(timeout=1)
-            process.stdout.close()
-            process.stderr.close()
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         return 0 if cancelled else process.returncode
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
 
 
 if __name__ == '__main__':
     try:
-        sys.exit(main())
+        code = main()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
     except Exception as error:
         print('Quasar SSH: '+str(error), file=sys.stderr, flush=True)
-        sys.exit(1)
+        os._exit(1)

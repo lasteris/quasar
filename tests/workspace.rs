@@ -92,6 +92,9 @@ fn recovery_keeps_partial_text_and_marks_interrupted_messages() {
         text: "Частичный ответ".into(),
         status: "streaming".into(),
         created_at: 1,
+        thinking: None,
+        tool_duration_ms: None,
+        turn_summary: None,
     });
     ws.messages.push(Message {
         id: "tool".into(),
@@ -100,6 +103,9 @@ fn recovery_keeps_partial_text_and_marks_interrupted_messages() {
         text: "Running command".into(),
         status: "in_progress".into(),
         created_at: 2,
+        thinking: None,
+        tool_duration_ms: None,
+        turn_summary: None,
     });
     ws.recover_interrupted();
     assert_eq!(ws.messages[0].text, "Частичный ответ");
@@ -369,6 +375,7 @@ fn deleted_chat_and_messages_do_not_return_after_database_reopen() {
     assert_eq!(loaded.projects, ws.projects);
 }
 
+#[cfg(feature = "storage")]
 #[test]
 fn cli_choices_survive_database_reopen_and_legacy_chat_defaults() {
     let dir = tempfile::tempdir().unwrap();
@@ -506,4 +513,83 @@ fn fork_templates_settings_and_project_group_deletion_work() {
     assert!(ws.projects.is_empty());
     assert!(ws.chats.is_empty());
     assert!(ws.messages.is_empty());
+}
+
+#[test]
+fn fork_and_truncate_create_context_handoff_and_reset_session() {
+    let mut ws = Workspace::default();
+    let project = ws
+        .add_remote_project("App", vec!["/srv/app".into()], None, "devbox")
+        .unwrap();
+    let chat = ws.add_chat(&project).unwrap();
+    ws.chats[0].session_id = Some("live-session-1".into());
+    let u1 = ws
+        .append_message(&chat, "user", "Изучи модуль auth", "complete")
+        .unwrap();
+    let a1 = ws
+        .append_message(&chat, "assistant", "Готово, там JWT", "complete")
+        .unwrap();
+    let u2 = ws
+        .append_message(&chat, "user", "Добавь refresh token", "complete")
+        .unwrap();
+
+    // Fork at a1 preserves context handoff and consumes it once.
+    let forked = ws.fork_chat_from_message(&chat, &a1).unwrap();
+    let handoff_prompt = ws.take_prompt_with_handoff(&forked, "А теперь тесты");
+    assert!(handoff_prompt.contains("Изучи модуль auth"));
+    assert!(handoff_prompt.contains("Готово, там JWT"));
+    assert!(handoff_prompt.ends_with("А теперь тесты"));
+    // Second call has no duplicate handoff.
+    assert_eq!(
+        ws.take_prompt_with_handoff(&forked, "Следующий шаг"),
+        "Следующий шаг"
+    );
+
+    // Truncating resets session_id and creates handoff from remaining messages.
+    ws.truncate_from_message(&chat, &u2).unwrap();
+    let orig = ws.chats.iter().find(|c| c.id == chat).unwrap();
+    assert!(orig.session_id.is_none());
+    assert!(orig.context_handoff.is_some());
+    assert!(ws.messages.iter().any(|m| m.id == u1));
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn persisted_thinking_tool_duration_and_turn_summary_survive_reopen() {
+    use quasar::model::MessageTurnSummary;
+    use quasar::store::Store;
+
+    let data = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::default();
+    let project = ws
+        .add_remote_project("App", vec!["/srv/app".into()], None, "devbox")
+        .unwrap();
+    let chat = ws.add_chat(&project).unwrap();
+    let tool_id = ws
+        .append_message(&chat, "tool", "run_command", "complete")
+        .unwrap();
+    let ans_id = ws
+        .append_message(&chat, "assistant", "Готово", "complete")
+        .unwrap();
+    ws.messages
+        .iter_mut()
+        .find(|m| m.id == tool_id)
+        .unwrap()
+        .tool_duration_ms = Some(1420);
+    let ans = ws.messages.iter_mut().find(|m| m.id == ans_id).unwrap();
+    ans.thinking = Some("Проверяю diff и тесты".into());
+    ans.turn_summary = Some(MessageTurnSummary {
+        duration_ms: 3500,
+        tool_count: 1,
+        model_label: Some("Gemini 4".into()),
+        status: "complete".into(),
+    });
+    ws.split_width = Some(520.0);
+
+    {
+        let mut store = Store::open(data.path()).unwrap();
+        store.save(&ws).unwrap();
+    }
+    let restored = Store::open(data.path()).unwrap().load().unwrap();
+    assert_eq!(restored, ws);
 }

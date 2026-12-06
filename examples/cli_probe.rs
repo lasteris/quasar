@@ -12,6 +12,7 @@ fn main() {
         model: None,
         mode: "review".into(),
         hook_executable: PathBuf::from(&args[2]),
+        hook_dir: None,
     });
     let mut configured = false;
     let mut sent = false;

@@ -81,3 +81,40 @@ fn tools_and_subagents_do_not_leak_into_assistant_text() {
     );
     assert!(decoder.decode(&json!({"event":"step_update","step_update":{"conversation_id":"child","step_type":"agent_response","text_delta":"child secret"}})).unwrap().is_empty());
 }
+
+#[test]
+fn decodes_thinking_and_subagent_steps() {
+    let mut decoder = Decoder::new(Some("root".into()));
+    let events = decoder
+        .decode(&json!({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": "root",
+                "step_type": "thinking",
+                "text_delta": "Inspecting layout..."
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        &events[..],
+        [AgentEvent::Update(Update::Thinking(t))] if t == "Inspecting layout..."
+    ));
+
+    let sub_events = decoder
+        .decode(&json!({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": "root",
+                "step_index": 7,
+                "state": "RUNNING",
+                "step_type": "subagent",
+                "subagent_info": {"role": "Codebase Researcher"}
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        &sub_events[..],
+        [AgentEvent::Update(Update::Tool { title: Some(t), status: Some(s), .. })]
+        if t == "subagent: Codebase Researcher" && s == "in_progress"
+    ));
+}
