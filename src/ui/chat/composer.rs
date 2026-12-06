@@ -725,7 +725,11 @@ impl Shell {
                         pasted_images.push(path);
                     }
                 }
-                ClipboardEntry::String(_) => {}
+                ClipboardEntry::String(s) => {
+                    if let Some(path) = parse_pasted_image_path(&s.text) {
+                        paths.push(path);
+                    }
+                }
             }
         }
         paths.extend(pasted_images);
@@ -1024,6 +1028,29 @@ pub(in crate::ui) fn is_image_path(path: &std::path::Path) -> bool {
         ext.to_ascii_lowercase().as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "avif" | "svg"
     )
+}
+
+fn parse_pasted_image_path(text: &str) -> Option<PathBuf> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') {
+        return None;
+    }
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
+        .unwrap_or(trimmed)
+        .trim();
+    let path = PathBuf::from(unquoted);
+    if is_image_path(&path) && path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 fn save_pasted_image(image: &gpui_kit::Image) -> Option<PathBuf> {

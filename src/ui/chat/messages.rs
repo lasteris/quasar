@@ -77,6 +77,7 @@ impl Shell {
         let scale = self.workspace.settings.clamped_font_scale();
         let owner = cx.entity().downgrade();
         let chat_id_for_msgs = id.to_owned();
+        let chat_root = (!first_folder.is_empty()).then(|| PathBuf::from(first_folder));
 
         MessageScroller::new(
             "messages",
@@ -881,20 +882,48 @@ impl Shell {
                                     .child(format!("{live_phase}{elapsed}")),
                             );
                         } else {
-                            let text = if message.text.is_empty() {
-                                "Подключаемся к агенту…".to_owned()
+                            let (image_paths, text) = if user {
+                                extract_user_message_images(&message.text, chat_root.as_deref())
                             } else {
-                                message.text.clone()
+                                (Vec::new(), message.text.clone())
                             };
-                            msg_card = msg_card.child(
-                                div()
-                                    .text_size(px(16. * scale))
-                                    .line_height(relative(1.55))
-                                    .child(TextView::markdown(
-                                        SharedString::from(format!("body-{}", message.id)),
-                                        text,
-                                    )),
-                            );
+                            if !image_paths.is_empty() {
+                                let mut gallery = div().flex().flex_wrap().gap_2().mb_2();
+                                for img_path in &image_paths {
+                                    gallery = gallery.child(
+                                        div()
+                                            .w(px(104.))
+                                            .h(px(104.))
+                                            .rounded_lg()
+                                            .overflow_hidden()
+                                            .bg(rgb(colors.bg))
+                                            .border_1()
+                                            .border_color(rgb(colors.border))
+                                            .child(
+                                                img(img_path.clone())
+                                                    .size_full()
+                                                    .object_fit(ObjectFit::Cover),
+                                            ),
+                                    );
+                                }
+                                msg_card = msg_card.child(gallery);
+                            }
+                            if !text.is_empty() || image_paths.is_empty() {
+                                let display_text = if text.is_empty() {
+                                    "Подключаемся к агенту…".to_owned()
+                                } else {
+                                    text
+                                };
+                                msg_card = msg_card.child(
+                                    div()
+                                        .text_size(px(16. * scale))
+                                        .line_height(relative(1.55))
+                                        .child(TextView::markdown(
+                                            SharedString::from(format!("body-{}", message.id)),
+                                            display_text,
+                                        )),
+                                );
+                            }
                         }
                         if let Some(summary) = turn_summary {
                             let (glyph, color) = match summary.status.as_str() {
@@ -954,4 +983,33 @@ impl Shell {
         .with_jump_button_label("К последнему сообщению")
         .into_any_element()
     }
+}
+
+fn extract_user_message_images(
+    text: &str,
+    chat_root: Option<&std::path::Path>,
+) -> (Vec<PathBuf>, String) {
+    let mut images = Vec::new();
+    let mut remaining = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let candidate = if let Some(rel) = trimmed.strip_prefix('@') {
+            chat_root.map(|r| r.join(rel))
+        } else {
+            let unquoted = trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(trimmed);
+            Some(PathBuf::from(unquoted))
+        };
+        if let Some(path) = candidate
+            && super::composer::is_image_path(&path)
+            && path.is_file()
+        {
+            images.push(path);
+        } else {
+            remaining.push(line);
+        }
+    }
+    (images, remaining.join("\n").trim().to_owned())
 }
