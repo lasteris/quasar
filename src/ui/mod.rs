@@ -37,6 +37,12 @@ use std::{
 use crate::appearance::{self, Palette, palette};
 
 #[derive(Clone)]
+pub(in crate::ui) struct PendingAttachment {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+#[derive(Clone)]
 enum EditKind {
     Group(Option<String>),
     Project(Option<String>),
@@ -112,6 +118,8 @@ pub struct Shell {
     display_version: u64,
     cached_display: Option<(String, u64, std::sync::Arc<Vec<ChatDisplayItem>>)>,
     composer_popup_accept_requested: bool,
+    pending_attachments: HashMap<String, Vec<PendingAttachment>>,
+    composer_suggestions: HashMap<String, String>,
 }
 
 impl Shell {
@@ -120,7 +128,6 @@ impl Shell {
             TextareaState::new(window, cx)
                 .auto_grow(2, 7)
                 .submit_on_enter(true)
-                .placeholder("Напишите задачу…")
         });
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder("Поиск проектов, чатов и сообщений"));
@@ -166,11 +173,18 @@ impl Shell {
                     } else if let Some(id) = this.workspace.selected_chat.clone() {
                         let busy = this.agents.get(&id).is_some_and(|a| a.busy);
                         let config_pending = this.agents.get(&id).is_some_and(|a| a.config_pending);
-                        if busy && !config_pending && !text.trim().is_empty() {
-                            this.queue_prompt(&id, text.trim().to_owned(), cx);
+                        if busy && !config_pending {
+                            let payload = this.take_composer_payload(&id, &text);
+                            if !payload.trim().is_empty() {
+                                this.queue_prompt(&id, payload, cx);
+                            }
                         } else if !busy && !config_pending && this.send_requested.is_none() {
-                            this.send_requested = Submission::capture(&this.workspace, &text);
-                            (this.wakeup)();
+                            let payload = this.take_composer_payload(&id, &text);
+                            if let Some(captured) = Submission::capture(&this.workspace, &payload) {
+                                this.send_requested = Some(captured);
+                                this.composer_needs_clear = true;
+                                (this.wakeup)();
+                            }
                         }
                     }
                 }
@@ -261,6 +275,8 @@ impl Shell {
             display_version: 0,
             cached_display: None,
             composer_popup_accept_requested: false,
+            pending_attachments: HashMap::new(),
+            composer_suggestions: HashMap::new(),
         };
         shell.start_initial_quota_fetch();
         shell
@@ -451,6 +467,32 @@ impl Shell {
         }
     }
 
+    fn take_composer_payload(&mut self, chat_id: &str, raw: &str) -> String {
+        let mut parts = Vec::new();
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_owned());
+        }
+        if let Some(attachments) = self.pending_attachments.remove(chat_id) {
+            let root = self
+                .workspace
+                .chats
+                .iter()
+                .find(|c| c.id == chat_id)
+                .and_then(|c| c.folders.first())
+                .map(PathBuf::from);
+            for att in attachments {
+                let display = root
+                    .as_ref()
+                    .and_then(|r| att.path.strip_prefix(r).ok())
+                    .map(|rel| format!("@{}", rel.to_string_lossy().replace('\\', "/")))
+                    .unwrap_or_else(|| att.path.to_string_lossy().into_owned());
+                parts.push(display);
+            }
+        }
+        parts.join("\n")
+    }
+
     fn queue_prompt(&mut self, chat_id: &str, text: String, cx: &mut Context<Self>) {
         if text.trim().is_empty() {
             return;
@@ -475,15 +517,22 @@ impl Shell {
                 .agents
                 .get(&id)
                 .is_some_and(|a| a.busy && !a.config_pending)
-            && !raw.trim().is_empty()
         {
-            self.queue_prompt(&id, raw.trim().to_owned(), cx);
-            self.composer
-                .update(cx, |state, cx| state.set_value("", window, cx));
+            let payload = self.take_composer_payload(&id, &raw);
+            if !payload.trim().is_empty() {
+                self.queue_prompt(&id, payload, cx);
+                self.composer
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
             return;
         }
-        if let Some(request) = Submission::capture(&self.workspace, &raw) {
-            self.submit_captured(request, window, cx);
+        if let Some(id) = self.workspace.selected_chat.clone() {
+            let payload = self.take_composer_payload(&id, &raw);
+            if let Some(request) = Submission::capture(&self.workspace, &payload) {
+                self.composer
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.submit_captured(request, window, cx);
+            }
         }
     }
 
@@ -518,6 +567,7 @@ impl Shell {
                 live.phase = "Подключаемся к агенту…".into();
                 live.thinking_text.clear();
                 live.thinking_active = false;
+                self.composer_suggestions.remove(&id);
                 let revision = self.save();
                 self.invalidate_display_cache();
                 self.agents.pending.push(PendingTurn {
@@ -668,6 +718,8 @@ impl Shell {
                 message.status = "interrupted".into();
             }
         }
+        let had_tools = !live.tools.is_empty();
+        let mut answer_snapshot: Option<(String, bool)> = None;
         if let Some(answer_id) = &live.answer_id
             && let Some(message) = self
                 .workspace
@@ -695,6 +747,15 @@ impl Shell {
             if let Some(summary) = persisted_summary {
                 message.turn_summary = Some(summary);
             }
+            answer_snapshot = Some((message.text.clone(), message.status == "error"));
+        }
+        if !self.composer_suggestions.contains_key(id)
+            && matches!(status, "complete" | "error")
+            && let Some((answer_text, had_error)) = answer_snapshot
+            && let Some(suggestion) =
+                quasar::format::extract_follow_up_suggestion(&answer_text, had_error, had_tools)
+        {
+            self.composer_suggestions.insert(id.into(), suggestion);
         }
         self.invalidate_display_cache();
         self.invalidate_chat_caches(id);
@@ -932,6 +993,9 @@ impl Shell {
                     }
                 }
                 self.dirty = true;
+            }
+            AgentEvent::Suggestion(suggestion) => {
+                self.composer_suggestions.insert(id, suggestion);
             }
             AgentEvent::Completed(reason) => self.finish(
                 &id,

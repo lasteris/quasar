@@ -141,6 +141,14 @@ impl Shell {
         let stop_id = id.clone();
         let attach_id = id.clone();
         let drop_chat_id = id.clone();
+        let paste_chat_id = id.clone();
+        let paste_owner = cx.entity().downgrade();
+        let attachments = self
+            .pending_attachments
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        let has_attachments = !attachments.is_empty();
         let queued_prompts: Vec<String> = self
             .agents
             .get(&id)
@@ -340,7 +348,9 @@ impl Shell {
             footer = footer.child(popup);
         }
 
-        let has_composer_text = !composer_text.trim().is_empty();
+        let has_composer_text = !composer_text.trim().is_empty() || has_attachments;
+        let ghost = self.ghost_completion(&id, &composer_text, busy);
+        let key_chat_id = id.clone();
         footer
             .child(
                 div()
@@ -352,18 +362,197 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if this.palette_open
+                            || this.settings_panel.open
+                            || this.git_panel.open
+                            || this.editor.is_some()
+                        {
+                            return;
+                        }
+                        let key = event.keystroke.key.as_str();
+                        let mods = &event.keystroke.modifiers;
+                        if key == "tab" && !mods.control && !mods.platform && !mods.alt && !mods.shift {
+                            if this.try_composer_popup_key("tab", window, cx)
+                                || this.try_accept_composer_ghost(&key_chat_id, window, cx)
+                            {
+                                cx.stop_propagation();
+                            }
+                        } else if key == "escape"
+                            && this.composer_suggestions.contains_key(&key_chat_id)
+                        {
+                            this.composer_suggestions.remove(&key_chat_id);
+                            cx.notify();
+                        }
+                    }))
                     .drag_over::<ExternalPaths>(move |s, _, _, _| {
                         s.border_color(rgb(colors.accent))
                     })
                     .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                         this.attach_dropped_paths(&drop_chat_id, paths.paths(), window, cx);
                     }))
+                    .when(!attachments.is_empty(), |card| {
+                        let mut strip = div().flex().flex_wrap().items_center().gap_2();
+                        for (idx, att) in attachments.iter().enumerate() {
+                            let remove_chat_id = id.clone();
+                            let att_path = att.path.clone();
+                            let att_name = att.name.clone();
+                            strip = strip.child(
+                                div()
+                                    .id(SharedString::from(format!("att-{id}-{idx}")))
+                                    .relative()
+                                    .w(px(72.))
+                                    .h(px(72.))
+                                    .rounded_lg()
+                                    .overflow_hidden()
+                                    .bg(rgb(colors.bg))
+                                    .border_1()
+                                    .border_color(rgb(colors.border))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            att_name.clone(),
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .child(
+                                        img(att_path)
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("att-rm-{id}-{idx}")))
+                                            .absolute()
+                                            .top(px(3.))
+                                            .right(px(3.))
+                                            .w(px(18.))
+                                            .h(px(18.))
+                                            .rounded_full()
+                                            .bg(rgb(colors.card))
+                                            .border_1()
+                                            .border_color(rgb(colors.border))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(rgb(colors.text))
+                                            .cursor_pointer()
+                                            .child("×")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(list) =
+                                                    this.pending_attachments.get_mut(&remove_chat_id)
+                                                    && idx < list.len()
+                                                {
+                                                    list.remove(idx);
+                                                    if list.is_empty() {
+                                                        this.pending_attachments
+                                                            .remove(&remove_chat_id);
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            );
+                        }
+                        card.child(strip)
+                    })
                     .child(
-                        Textarea::new(&self.composer)
-                            .appearance(false)
-                            .text_size(px(16. * scale))
-                            .disabled(!self.loaded),
+                        div()
+                            .relative()
+                            .when(composer_text.is_empty(), |wrap| {
+                                let (label, has_ghost) = match &ghost {
+                                    Some((text, _)) => (text.clone(), true),
+                                    None => ("Напишите задачу…".to_owned(), false),
+                                };
+                                wrap.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .px(px(12.))
+                                        .py(px(8.))
+                                        .flex()
+                                        .items_start()
+                                        .justify_between()
+                                        .gap_2()
+                                        .text_size(px(16. * scale))
+                                        .text_color(rgb(colors.muted))
+                                        .opacity(if has_ghost { 0.7 } else { 0.55 })
+                                        .child(div().flex_1().min_w_0().truncate().child(label))
+                                        .when(has_ghost, |row| {
+                                            row.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(rgb(colors.bg))
+                                                    .border_1()
+                                                    .border_color(rgb(colors.border))
+                                                    .text_xs()
+                                                    .text_color(rgb(colors.muted))
+                                                    .child("Tab"),
+                                            )
+                                        }),
+                                )
+                            })
+                            .child(
+                                Textarea::new(&self.composer)
+                                    .appearance(false)
+                                    .text_size(px(16. * scale))
+                                    .disabled(!self.loaded)
+                                    .on_paste(move |item, window, cx| {
+                                        paste_owner
+                                            .update(cx, |this, cx| {
+                                                this.handle_composer_paste(
+                                                    &paste_chat_id,
+                                                    item,
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .unwrap_or(false)
+                                    }),
+                            ),
                     )
+                    .when(!composer_text.is_empty(), |card| {
+                        card.when_some(ghost.clone(), |card, (suffix, _)| {
+                            let accept_chat_id = id.clone();
+                            card.child(
+                                div()
+                                    .id(SharedString::from(format!("ghost-bar-{id}")))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(colors.bg))
+                                    .border_1()
+                                    .border_color(rgb(colors.border))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.try_accept_composer_ghost(&accept_chat_id, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(rgb(colors.muted))
+                                            .child(format!("…{suffix}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(rgb(colors.muted))
+                                            .child("Tab — принять"),
+                                    ),
+                            )
+                        })
+                    })
                     .child(
                         div()
                             .flex()
@@ -470,7 +659,25 @@ impl Shell {
             .and_then(|c| c.folders.first())
             .map(PathBuf::from);
         let mut current = self.composer.read(cx).value().to_string();
+        let mut text_changed = false;
         for path in paths {
+            if is_image_path(path) {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let list = self
+                    .pending_attachments
+                    .entry(chat_id.to_owned())
+                    .or_default();
+                if !list.iter().any(|a| a.path == *path) {
+                    list.push(PendingAttachment {
+                        path: path.clone(),
+                        name,
+                    });
+                }
+                continue;
+            }
             let display = root
                 .as_ref()
                 .and_then(|r| path.strip_prefix(r).ok())
@@ -480,16 +687,121 @@ impl Shell {
                 current.push(' ');
             }
             current.push_str(&display);
+            text_changed = true;
         }
+        if text_changed {
+            self.composer.update(cx, |state, cx| {
+                state.set_value(current.clone(), window, cx);
+                state.focus(window, cx);
+            });
+            if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == chat_id) {
+                chat.draft = current;
+            }
+            self.dirty = true;
+        } else {
+            self.composer.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn handle_composer_paste(
+        &mut self,
+        chat_id: &str,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut paths = Vec::new();
+        let mut pasted_images = Vec::new();
+        for entry in &item.entries {
+            match entry {
+                ClipboardEntry::ExternalPaths(ext) => {
+                    paths.extend(ext.paths().iter().cloned());
+                }
+                ClipboardEntry::Image(img_data) => {
+                    if let Some(path) = save_pasted_image(img_data) {
+                        pasted_images.push(path);
+                    }
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        paths.extend(pasted_images);
+        if paths.is_empty() {
+            return false;
+        }
+        self.attach_dropped_paths(chat_id, &paths, window, cx);
+        true
+    }
+
+    pub(in crate::ui) fn ghost_completion(
+        &self,
+        chat_id: &str,
+        composer_text: &str,
+        busy: bool,
+    ) -> Option<(String, String)> {
+        let suggestion = self.composer_suggestions.get(chat_id);
+        if composer_text.is_empty() {
+            if busy {
+                return None;
+            }
+            return suggestion.map(|s| (s.clone(), s.clone()));
+        }
+        if composer_text.contains('\n') || self.has_composer_popup_candidates(composer_text) {
+            return None;
+        }
+        if let Some(s) = suggestion
+            && let Some(suffix) = prefix_completion_suffix(composer_text, s)
+        {
+            return Some((suffix, s.clone()));
+        }
+        if composer_text.chars().count() < 3 {
+            return None;
+        }
+        for tpl in self.workspace.all_templates() {
+            if !tpl.body.contains('\n')
+                && let Some(suffix) = prefix_completion_suffix(composer_text, &tpl.body)
+            {
+                return Some((suffix, tpl.body));
+            }
+        }
+        for msg in self.workspace.messages.iter().rev() {
+            if msg.chat_id == chat_id
+                && msg.role == "user"
+                && !msg.text.contains('\n')
+                && msg.text.len() <= 120
+                && let Some(suffix) = prefix_completion_suffix(composer_text, &msg.text)
+            {
+                return Some((suffix, msg.text.clone()));
+            }
+        }
+        None
+    }
+
+    pub(in crate::ui) fn try_accept_composer_ghost(
+        &mut self,
+        chat_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let busy = self.agents.get(chat_id).is_some_and(|a| a.busy);
+        let current = self.composer.read(cx).value().to_string();
+        let Some((_, full)) = self.ghost_completion(chat_id, &current, busy) else {
+            return false;
+        };
         self.composer.update(cx, |state, cx| {
-            state.set_value(current.clone(), window, cx);
+            state.set_value(full.clone(), window, cx);
             state.focus(window, cx);
         });
         if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == chat_id) {
-            chat.draft = current;
+            chat.draft = full;
         }
+        self.composer_suggestions.remove(chat_id);
         self.dirty = true;
         cx.notify();
+        true
     }
 
     pub(in crate::ui) fn has_composer_popup_candidates(&self, composer_text: &str) -> bool {
@@ -688,4 +1000,51 @@ fn config_label(category: &str, choice: &ConfigOption) -> String {
         _ => None,
     };
     translated.unwrap_or(&choice.name).into()
+}
+
+fn prefix_completion_suffix(typed: &str, candidate: &str) -> Option<String> {
+    let typed_chars: Vec<char> = typed.chars().collect();
+    let cand_chars: Vec<char> = candidate.chars().collect();
+    if cand_chars.len() <= typed_chars.len() {
+        return None;
+    }
+    for (a, b) in typed_chars.iter().zip(cand_chars.iter()) {
+        if a.to_lowercase().ne(b.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(cand_chars[typed_chars.len()..].iter().collect())
+}
+
+pub(in crate::ui) fn is_image_path(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "avif" | "svg"
+    )
+}
+
+fn save_pasted_image(image: &gpui_kit::Image) -> Option<PathBuf> {
+    let ext = match image.format {
+        gpui_kit::ImageFormat::Png => "png",
+        gpui_kit::ImageFormat::Jpeg => "jpg",
+        gpui_kit::ImageFormat::Webp => "webp",
+        gpui_kit::ImageFormat::Gif => "gif",
+        gpui_kit::ImageFormat::Svg => "svg",
+        gpui_kit::ImageFormat::Bmp => "bmp",
+        gpui_kit::ImageFormat::Tiff => "tiff",
+        gpui_kit::ImageFormat::Ico => "ico",
+        gpui_kit::ImageFormat::Pnm => "pnm",
+    };
+    let dir = std::env::temp_dir().join("quasar-pasted");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("pasted-{stamp}-{}.{ext}", image.id));
+    std::fs::write(&path, &image.bytes).ok()?;
+    Some(path)
 }

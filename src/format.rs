@@ -727,6 +727,109 @@ pub fn parse_tool_message(text: &str) -> ToolInfo {
     info
 }
 
+pub fn extract_follow_up_suggestion(
+    assistant_text: &str,
+    had_error: bool,
+    had_tool_edits: bool,
+) -> Option<String> {
+    let trimmed = assistant_text.trim();
+    if trimmed.is_empty() && !had_error && !had_tool_edits {
+        return None;
+    }
+    let is_ru = trimmed
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+
+    // Check the last non-empty lines for an explicit offer or question from the agent.
+    let tail_lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .rev()
+        .take(6)
+        .collect();
+
+    for line in &tail_lines {
+        let clean = line
+            .trim_start_matches(['-', '*', '•', '1', '2', '3', '.', ')', ' '])
+            .trim();
+        let lower = clean.to_lowercase();
+        for prefix in [
+            "would you like me to ",
+            "do you want me to ",
+            "want me to ",
+            "should i ",
+            "shall i ",
+            "can i ",
+            "хочешь, чтобы я ",
+            "хотите, чтобы я ",
+            "могу ",
+            "нужно ли ",
+            "стоит ли ",
+        ] {
+            if let Some(rest) = lower
+                .strip_prefix(prefix)
+                .and_then(|_| clean.get(prefix.len()..))
+            {
+                let candidate = rest.trim_end_matches(['?', '.', '!']).trim();
+                if candidate.len() >= 4 {
+                    let mut chars = candidate.chars();
+                    if let Some(first) = chars.next() {
+                        let capitalized = format!("{}{}", first.to_uppercase(), chars.as_str());
+                        return Some(clip_text(&capitalized, 90));
+                    }
+                }
+            }
+        }
+    }
+
+    // Look for a backticked command in the last few lines (e.g. `cargo test`, `npm test`).
+    for line in &tail_lines {
+        if let Some(start) = line.find('`')
+            && let Some(end) = line[start + 1..].find('`')
+        {
+            let cmd = line[start + 1..start + 1 + end].trim();
+            if !cmd.is_empty()
+                && !cmd.contains('\n')
+                && cmd.len() <= 64
+                && cmd.split_whitespace().count() >= 2
+                && (cmd.starts_with("cargo ")
+                    || cmd.starts_with("npm ")
+                    || cmd.starts_with("pnpm ")
+                    || cmd.starts_with("pytest")
+                    || cmd.starts_with("git ")
+                    || cmd.starts_with("python ")
+                    || cmd.starts_with("uv "))
+            {
+                let prefix = if is_ru { "Запусти" } else { "Run" };
+                return Some(clip_text(&format!("{prefix} {cmd}"), 90));
+            }
+        }
+    }
+
+    if had_error {
+        return Some(
+            if is_ru {
+                "Исправь ошибку и повтори проверку"
+            } else {
+                "Fix the error and retry"
+            }
+            .into(),
+        );
+    }
+    if had_tool_edits {
+        return Some(
+            if is_ru {
+                "Проверь изменения и запусти тесты"
+            } else {
+                "Review the changes and run tests"
+            }
+            .into(),
+        );
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,5 +959,35 @@ mod tests {
         assert!(is_read_only_tool("glob"));
         assert!(!is_read_only_tool("edit_file"));
         assert!(!is_read_only_tool("run_command"));
+    }
+
+    #[test]
+    fn extracts_follow_up_suggestions() {
+        assert_eq!(
+            extract_follow_up_suggestion(
+                "I updated the parser.\n\nWould you like me to run the test suite?",
+                false,
+                true
+            )
+            .as_deref(),
+            Some("Run the test suite")
+        );
+        assert_eq!(
+            extract_follow_up_suggestion(
+                "Готово. Можешь проверить через `cargo test --locked`.",
+                false,
+                false
+            )
+            .as_deref(),
+            Some("Запусти cargo test --locked")
+        );
+        assert_eq!(
+            extract_follow_up_suggestion("Done.", false, true).as_deref(),
+            Some("Review the changes and run tests")
+        );
+        assert_eq!(
+            extract_follow_up_suggestion("Ошибка сборки.", true, false).as_deref(),
+            Some("Исправь ошибку и повтори проверку")
+        );
     }
 }

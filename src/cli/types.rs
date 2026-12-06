@@ -55,6 +55,7 @@ pub enum AgentEvent {
     Permission(PermissionRequest),
     Config(Vec<ConfigControl>),
     ConfigError(String),
+    Suggestion(String),
     Completed(String),
     Error(String),
     Closed,

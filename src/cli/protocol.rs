@@ -262,6 +262,17 @@ impl Decoder {
                             content: sub.cloned(),
                         }));
                     }
+                    "prompt_suggestion" | "suggestion" => {
+                        if let Some(suggestion) = step["suggestion"]
+                            .as_str()
+                            .or_else(|| step["text"].as_str())
+                            .or_else(|| step["prompt"].as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            events.push(AgentEvent::Suggestion(suggestion.into()));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -278,6 +289,14 @@ impl Decoder {
                 if let Some(tail) = response.strip_prefix(&self.text).filter(|s| !s.is_empty()) {
                     events.push(AgentEvent::Update(Update::Text(tail.into())));
                 }
+                if let Some(suggestion) = result["prompt_suggestion"]
+                    .as_str()
+                    .or_else(|| result["suggestion"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    events.push(AgentEvent::Suggestion(suggestion.into()));
+                }
                 match result["status"].as_str().unwrap_or("") {
                     "SUCCESS" if result["finished_reason"].is_null() => {
                         events.push(AgentEvent::Completed("end_turn".into()))
@@ -292,6 +311,17 @@ impl Decoder {
                             .unwrap_or("agy не завершил ход успешно")
                             .into(),
                     )),
+                }
+            }
+            "prompt_suggestion" | "suggestion" => {
+                if let Some(suggestion) = value["suggestion"]
+                    .as_str()
+                    .or_else(|| value["text"].as_str())
+                    .or_else(|| value["prompt"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    events.push(AgentEvent::Suggestion(suggestion.into()));
                 }
             }
             _ => {}

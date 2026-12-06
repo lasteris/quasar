@@ -94,6 +94,14 @@ for raw in sys.stdin:
  elif message=='unmediated-tool':
   emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'tool','step_index':4,'state':'DONE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':'echo test'},'output':'test'}}})
   answer='unsafe success'
+ elif message=='canceled-tool':
+  emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'tool','step_index':3,'state':'DONE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':'echo test'},'error':'Step was canceled'}}})
+  answer='recovered after cancel'
+ elif message.startswith('read-file:'):
+  target=message.split(':',1)[1]
+  decision=hook('PreToolUse',message,{'toolCall':{'id':'rf','name':'read_file','args':{'Path':target}}})
+  answer=decision.get('decision','missing')
+  emit({'event':'step_update','step_update':{'conversation_id':sid,'step_type':'tool','step_index':4,'state':'DONE','tool_name':'read_file','tool_info':{'parameters':{'Path':target},'output':answer}}})
  elif message=='pid-and-hook':
   answer=f'{os.getpid()}|{bridge}'
  else: answer='Привет '+option('--model','default')+' '+sid

@@ -13,7 +13,7 @@ use protocol::{Catalog, Decoder};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::Command,
     sync::{
         Arc,
@@ -540,9 +540,14 @@ fn turn_loop(
                         continue;
                     }
                     let step = &value["step_update"];
+                    let step_failed_without_output = !step["tool_info"]["error"].is_null()
+                        && step["tool_info"]["output"]
+                            .as_str()
+                            .is_none_or(str::is_empty);
                     if config.mode == "review"
                         && step["step_type"] == "tool"
                         && step["state"] == "DONE"
+                        && !step_failed_without_output
                         && !read_only_tool(step["tool_name"].as_str().unwrap_or(""))
                     {
                         let key = (
@@ -610,7 +615,10 @@ fn turn_loop(
                             &json!({"decision":"auto_approve","reason":"Решение пользователя Quasar"}),
                         )?;
                         record_mediated(&mut mediated, &payload);
-                    } else if config.mode == "policy" || read_only_tool(name) {
+                    } else if config.mode == "policy"
+                        || (read_only_tool(name)
+                            && !targets_outside_workspace(config, &tool["args"]))
+                    {
                         reply(
                             &mut active.process,
                             mailbox,
@@ -781,6 +789,78 @@ fn turn_loop(
 
 fn read_only_tool(name: &str) -> bool {
     crate::format::is_read_only_tool(name)
+}
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+fn path_within_root(candidate: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let strip_prefix = |p: &Path| {
+            let s = p.to_string_lossy().replace('/', "\\");
+            s.strip_prefix(r"\\?\")
+                .unwrap_or(&s)
+                .trim_end_matches('\\')
+                .to_ascii_lowercase()
+        };
+        let cand = strip_prefix(candidate);
+        let root = strip_prefix(root);
+        cand == root
+            || cand
+                .strip_prefix(&root)
+                .is_some_and(|rest| rest.starts_with('\\'))
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(root)
+    }
+}
+fn targets_outside_workspace(config: &LaunchConfig, args: &Value) -> bool {
+    if config.ssh_host.is_some() {
+        return false;
+    }
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let path_str = [
+        "Path",
+        "path",
+        "AbsolutePath",
+        "DirectoryPath",
+        "SearchPath",
+        "SearchDirectory",
+        "file_path",
+    ]
+    .iter()
+    .find_map(|key| map.get(*key).and_then(Value::as_str))
+    .map(str::trim)
+    .filter(|s| !s.is_empty());
+    let Some(path_str) = path_str else {
+        return false;
+    };
+    let raw = PathBuf::from(path_str);
+    let candidate = if raw.is_absolute() {
+        normalize_path(&raw)
+    } else {
+        normalize_path(&config.cwd.join(raw))
+    };
+    let roots = std::iter::once(&config.cwd).chain(config.folders.iter());
+    !roots
+        .map(|r| normalize_path(r))
+        .any(|root| path_within_root(&candidate, &root))
 }
 fn record_mediated(steps: &mut HashSet<(String, u64)>, payload: &Value) {
     if let (Some(session), Some(step)) = (

@@ -355,3 +355,72 @@ fn multiple_turns_reuse_single_subprocess_and_stable_hook_directory() {
     handle.shutdown();
     assert!(hook_dir.is_dir());
 }
+#[test]
+fn canceled_tool_without_hook_does_not_abort_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = start(dir.path(), Some("resume"));
+    catalog(&handle);
+    handle.prompt("canceled-tool".into()).unwrap();
+    let mut text = String::new();
+    loop {
+        match next(&handle) {
+            AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+            AgentEvent::Update(Update::Text(t)) => text.push_str(&t),
+            AgentEvent::Completed(_) => break,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(text, "recovered after cancel");
+    handle.shutdown();
+}
+#[test]
+fn read_only_tool_outside_workspace_prompts_while_inside_workspace_allows() {
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let inside_file = workspace.path().join("inside.txt");
+    let outside_file = outside.path().join("outside.png");
+    std::fs::write(&inside_file, "ok").unwrap();
+    std::fs::write(&outside_file, "png").unwrap();
+
+    let mut handle = start(workspace.path(), Some("resume"));
+    catalog(&handle);
+
+    handle
+        .prompt(format!("read-file:{}", inside_file.display()))
+        .unwrap();
+    let mut inside_decision = String::new();
+    loop {
+        match next(&handle) {
+            AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+            AgentEvent::Permission(_) => panic!("unexpected permission prompt for workspace read"),
+            AgentEvent::Update(Update::Text(t)) => inside_decision.push_str(&t),
+            AgentEvent::Completed(_) => break,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(inside_decision, "allow");
+
+    handle
+        .prompt(format!("read-file:{}", outside_file.display()))
+        .unwrap();
+    let mut outside_decision = String::new();
+    let mut prompted = false;
+    loop {
+        match next(&handle) {
+            AgentEvent::Ready { session_id, .. } => handle.session_persisted(session_id),
+            AgentEvent::Permission(p) => {
+                prompted = true;
+                handle.answer_permission(p.id, Some("allow_once".into()));
+            }
+            AgentEvent::Update(Update::Text(t)) => outside_decision.push_str(&t),
+            AgentEvent::Completed(_) => break,
+            AgentEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert!(prompted);
+    assert_eq!(outside_decision, "auto_approve");
+    handle.shutdown();
+}
