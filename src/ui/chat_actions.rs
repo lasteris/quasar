@@ -200,6 +200,32 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn new_quick_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_id = if let Some(existing) = self
+            .workspace
+            .projects
+            .iter()
+            .find(|p| p.name == "Без проекта" && p.folders.is_empty() && p.ssh_host.is_none())
+        {
+            existing.id.clone()
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            self.workspace.projects.push(quasar::model::Project {
+                id: id.clone(),
+                name: "Без проекта".into(),
+                group_id: None,
+                folders: Vec::new(),
+                collapsed: false,
+                ssh_host: None,
+                default_model: None,
+                default_mode: None,
+                starter_prompt: String::new(),
+            });
+            id
+        };
+        self.new_chat(&project_id, window, cx);
+    }
+
     pub(super) fn new_chat_in_active_project(
         &mut self,
         window: &mut Window,

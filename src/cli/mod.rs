@@ -42,6 +42,12 @@ pub struct LaunchConfig {
     pub hook_dir: Option<PathBuf>,
     pub deepseek_api_key: String,
     pub deepseek_base_url: String,
+    pub kimi_api_key: String,
+    pub kimi_base_url: String,
+    pub glm_api_key: String,
+    pub glm_base_url: String,
+    pub openai_api_key: String,
+    pub openai_base_url: String,
     pub history: Vec<(String, String)>,
 }
 enum AgentCommand {
@@ -318,6 +324,15 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
     if !config.deepseek_api_key.trim().is_empty() {
         catalog.append_deepseek();
     }
+    if !config.kimi_api_key.trim().is_empty() {
+        catalog.append_kimi();
+    }
+    if !config.glm_api_key.trim().is_empty() {
+        catalog.append_glm();
+    }
+    if !config.openai_api_key.trim().is_empty() {
+        catalog.append_openai();
+    }
     if !["review", "policy"].contains(&config.mode.as_str()) {
         config.mode = "review".into();
     }
@@ -413,6 +428,40 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
                 {
                     stop_session(&mut session, remote);
                     deepseek::turn(
+                        &config,
+                        &mut deepseek_history,
+                        &mut session_allowed_tools,
+                        prompt,
+                        rx,
+                        tx,
+                    )
+                } else if config.model.as_deref().is_some_and(protocol::is_kimi_model) {
+                    stop_session(&mut session, remote);
+                    deepseek::turn_kimi(
+                        &config,
+                        &mut deepseek_history,
+                        &mut session_allowed_tools,
+                        prompt,
+                        rx,
+                        tx,
+                    )
+                } else if config.model.as_deref().is_some_and(protocol::is_glm_model) {
+                    stop_session(&mut session, remote);
+                    deepseek::turn_glm(
+                        &config,
+                        &mut deepseek_history,
+                        &mut session_allowed_tools,
+                        prompt,
+                        rx,
+                        tx,
+                    )
+                } else if config
+                    .model
+                    .as_deref()
+                    .is_some_and(protocol::is_openai_model)
+                {
+                    stop_session(&mut session, remote);
+                    deepseek::turn_openai(
                         &config,
                         &mut deepseek_history,
                         &mut session_allowed_tools,

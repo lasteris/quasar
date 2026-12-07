@@ -384,9 +384,11 @@ impl Shell {
                                 .text_sm()
                                 .text_color(rgb(colors.muted))
                                 .text_ellipsis()
-                                .child(format!(
-                                    "{project_name}  /  {environment}  /  {folders_label}"
-                                )),
+                                .child(if folders_label.is_empty() {
+                                    format!("{project_name}  /  {environment}  /  без папки")
+                                } else {
+                                    format!("{project_name}  /  {environment}  /  {folders_label}")
+                                }),
                         )
                         .when(chat.folders.len() > 1, |col| {
                             col.child(

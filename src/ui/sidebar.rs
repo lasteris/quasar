@@ -674,6 +674,18 @@ impl Shell {
                             .flex_wrap()
                             .gap_1()
                             .child(
+                                Button::new("create-quick-chat")
+                                    .icon(IconName::Plus)
+                                    .label("Чат")
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Создать быстрый чат без проекта")
+                                    .disabled(!self.loaded)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_quick_chat(window, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("create-project")
                                     .icon(IconName::FolderPlus)
                                     .label("Проект")

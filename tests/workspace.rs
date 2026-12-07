@@ -593,3 +593,26 @@ fn persisted_thinking_tool_duration_and_turn_summary_survive_reopen() {
     let restored = Store::open(data.path()).unwrap().load().unwrap();
     assert_eq!(restored, ws);
 }
+
+#[test]
+fn quick_chat_without_folders_validates_locally_but_not_over_ssh() {
+    use quasar::model::Project;
+
+    let mut ws = Workspace::default();
+    ws.projects.push(Project {
+        id: "quick".into(),
+        name: "Без проекта".into(),
+        group_id: None,
+        folders: Vec::new(),
+        collapsed: false,
+        ssh_host: None,
+        default_model: None,
+        default_mode: None,
+        starter_prompt: String::new(),
+    });
+    ws.add_chat("quick").unwrap();
+    ws.validate().unwrap();
+
+    ws.projects[0].ssh_host = Some("devbox".into());
+    assert!(ws.validate().is_err());
+}

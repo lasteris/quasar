@@ -20,6 +20,12 @@ fn launch(folder: &std::path::Path, session: Option<&str>, model: Option<&str>) 
         hook_dir: None,
         deepseek_api_key: String::new(),
         deepseek_base_url: String::new(),
+        kimi_api_key: String::new(),
+        kimi_base_url: String::new(),
+        glm_api_key: String::new(),
+        glm_base_url: String::new(),
+        openai_api_key: String::new(),
+        openai_base_url: String::new(),
         history: vec![],
     })
 }
@@ -320,6 +326,12 @@ fn multiple_turns_reuse_single_subprocess_and_stable_hook_directory() {
         hook_dir: Some(hook_dir.clone()),
         deepseek_api_key: String::new(),
         deepseek_base_url: String::new(),
+        kimi_api_key: String::new(),
+        kimi_base_url: String::new(),
+        glm_api_key: String::new(),
+        glm_base_url: String::new(),
+        openai_api_key: String::new(),
+        openai_base_url: String::new(),
         history: vec![],
     });
     catalog(&handle);

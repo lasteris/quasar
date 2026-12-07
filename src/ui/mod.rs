@@ -145,18 +145,29 @@ impl Shell {
             cx.new(|cx| InputState::new(window, cx).placeholder("Перейти к чату или команде…"));
         let settings_panel = SettingsPanel {
             open: false,
+            tab: settings::SettingsTab::General,
             editor_cmd: cx.new(|cx| InputState::new(window, cx).placeholder("code / cursor / zed")),
             terminal_cmd: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Оставьте пустым для Windows Terminal")
+                InputState::new(window, cx).placeholder("Оставьте пустым для автовыбора")
             }),
+            openai_key: cx.new(|cx| InputState::new(window, cx).placeholder("sk-...")),
+            openai_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1")),
             deepseek_key: cx.new(|cx| InputState::new(window, cx).placeholder("sk-...")),
             deepseek_url: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://api.deepseek.com")),
+            kimi_key: cx.new(|cx| InputState::new(window, cx).placeholder("sk-...")),
+            kimi_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://api.moonshot.ai/v1")),
+            glm_key: cx.new(|cx| InputState::new(window, cx).placeholder("api-key...")),
+            glm_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://api.z.ai/api/paas/v4")),
             tpl_slash: cx.new(|cx| InputState::new(window, cx).placeholder("команда (напр. pr)")),
             tpl_title: cx.new(|cx| InputState::new(window, cx).placeholder("Название шаблона")),
             tpl_body: cx.new(|cx| InputState::new(window, cx).placeholder("Текст промпта…")),
             error: None,
             notice: None,
+            scroll_handle: ScrollHandle::new(),
             backup_rx: None,
         };
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
@@ -608,9 +619,13 @@ impl Shell {
         let Some(chat) = self.workspace.chats.iter().find(|c| c.id == id).cloned() else {
             return;
         };
-        let Some(folder) = chat.folders.first() else {
-            self.error = Some("В чате не задана рабочая папка".into());
-            return;
+        let hook_dir = hook_directory(id);
+        let cwd: PathBuf = if let Some(folder) = chat.folders.first() {
+            folder.into()
+        } else {
+            let scratch = hook_dir.join("scratch");
+            let _ = std::fs::create_dir_all(&scratch);
+            scratch
         };
         let live = self.agents.entry(id.into());
         live.connecting = true;
@@ -632,7 +647,7 @@ impl Shell {
             LaunchConfig {
                 executable: self.local_agy.clone(),
                 arguments: vec![],
-                cwd: folder.into(),
+                cwd,
                 folders: chat.folders.iter().map(PathBuf::from).collect(),
                 session_id: chat.session_id,
                 ssh_host: chat.ssh_host,
@@ -640,9 +655,15 @@ impl Shell {
                 mode: chat.cli_mode.unwrap_or_else(|| "review".into()),
                 hook_executable: std::env::current_exe()
                     .unwrap_or_else(|_| PathBuf::from("Quasar.exe")),
-                hook_dir: Some(hook_directory(id)),
+                hook_dir: Some(hook_dir),
                 deepseek_api_key: self.workspace.settings.deepseek_api_key.clone(),
                 deepseek_base_url: self.workspace.settings.deepseek_base_url.clone(),
+                kimi_api_key: self.workspace.settings.kimi_api_key.clone(),
+                kimi_base_url: self.workspace.settings.kimi_base_url.clone(),
+                glm_api_key: self.workspace.settings.glm_api_key.clone(),
+                glm_base_url: self.workspace.settings.glm_base_url.clone(),
+                openai_api_key: self.workspace.settings.openai_api_key.clone(),
+                openai_base_url: self.workspace.settings.openai_base_url.clone(),
                 history,
             },
             Some(self.wakeup.clone()),

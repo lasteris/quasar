@@ -118,3 +118,66 @@ fn decodes_thinking_and_subagent_steps() {
         if t == "subagent: Codebase Researcher" && s == "in_progress"
     ));
 }
+
+#[test]
+fn catalog_appends_kimi_models_without_duplicates() {
+    use quasar::cli::protocol::{Catalog, is_kimi_model};
+
+    let mut catalog = Catalog::parse("gemini-3-flash\tGemini 3 Flash\n").unwrap();
+    catalog.append_kimi();
+    catalog.append_kimi();
+    assert!(catalog.0.iter().any(|m| m.slug == "kimi-k3.1-pro"));
+    assert!(
+        catalog
+            .0
+            .iter()
+            .any(|m| m.slug == "kimi-k3.1-pro-highspeed")
+    );
+    assert!(catalog.0.iter().any(|m| m.slug == "kimi-k3"));
+    assert_eq!(
+        catalog
+            .0
+            .iter()
+            .filter(|m| m.slug == "kimi-k3.1-pro")
+            .count(),
+        1
+    );
+    assert!(is_kimi_model("kimi-k3.1-pro"));
+    assert!(is_kimi_model("moonshot-v1-8k"));
+    assert!(!is_kimi_model("deepseek-chat"));
+}
+
+#[test]
+fn catalog_appends_glm_models_without_duplicates() {
+    use quasar::cli::protocol::{Catalog, is_glm_model};
+
+    let mut catalog = Catalog::parse("gemini-3-flash\tGemini 3 Flash\n").unwrap();
+    catalog.append_glm();
+    catalog.append_glm();
+    assert!(catalog.0.iter().any(|m| m.slug == "glm-5.4"));
+    assert!(catalog.0.iter().any(|m| m.slug == "glm-5.3-flash"));
+    assert!(catalog.0.iter().any(|m| m.slug == "glm-5.2"));
+    assert!(catalog.0.iter().any(|m| m.slug == "glm-5"));
+    assert_eq!(catalog.0.iter().filter(|m| m.slug == "glm-5.4").count(), 1);
+    assert!(is_glm_model("glm-5.4"));
+    assert!(!is_glm_model("kimi-k3.1-pro"));
+}
+
+#[test]
+fn catalog_appends_openai_models_without_duplicates() {
+    use quasar::cli::protocol::{Catalog, is_openai_model};
+
+    let mut catalog = Catalog::parse("gemini-3-flash\tGemini 3 Flash\n").unwrap();
+    catalog.append_openai();
+    catalog.append_openai();
+    assert!(catalog.0.iter().any(|m| m.slug == "gpt-6-astra"));
+    assert!(catalog.0.iter().any(|m| m.slug == "gpt-6-sol"));
+    assert!(catalog.0.iter().any(|m| m.slug == "gpt-5.4"));
+    assert_eq!(
+        catalog.0.iter().filter(|m| m.slug == "gpt-6-astra").count(),
+        1
+    );
+    assert!(is_openai_model("gpt-6-astra"));
+    assert!(is_openai_model("gpt-5.4-mini"));
+    assert!(!is_openai_model("glm-5.4"));
+}

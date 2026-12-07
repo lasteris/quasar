@@ -50,6 +50,15 @@ fn default_true() -> bool {
 fn default_deepseek_base_url() -> String {
     "https://api.deepseek.com".into()
 }
+fn default_kimi_base_url() -> String {
+    "https://api.moonshot.ai/v1".into()
+}
+fn default_glm_base_url() -> String {
+    "https://api.z.ai/api/paas/v4".into()
+}
+fn default_openai_base_url() -> String {
+    "https://api.openai.com/v1".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
@@ -65,6 +74,18 @@ pub struct AppSettings {
     pub deepseek_api_key: String,
     #[serde(default = "default_deepseek_base_url")]
     pub deepseek_base_url: String,
+    #[serde(default)]
+    pub kimi_api_key: String,
+    #[serde(default = "default_kimi_base_url")]
+    pub kimi_base_url: String,
+    #[serde(default)]
+    pub glm_api_key: String,
+    #[serde(default = "default_glm_base_url")]
+    pub glm_base_url: String,
+    #[serde(default)]
+    pub openai_api_key: String,
+    #[serde(default = "default_openai_base_url")]
+    pub openai_base_url: String,
 }
 
 impl Default for AppSettings {
@@ -76,6 +97,12 @@ impl Default for AppSettings {
             notifications_enabled: true,
             deepseek_api_key: String::new(),
             deepseek_base_url: default_deepseek_base_url(),
+            kimi_api_key: String::new(),
+            kimi_base_url: default_kimi_base_url(),
+            glm_api_key: String::new(),
+            glm_base_url: default_glm_base_url(),
+            openai_api_key: String::new(),
+            openai_base_url: default_openai_base_url(),
         }
     }
 }
@@ -793,8 +820,8 @@ impl Workspace {
                 !project.id.is_empty() && ids.insert(&project.id),
                 "Повторяющийся идентификатор проекта"
             );
-            ensure!(!project.folders.is_empty(), "Проект без папок");
             if let Some(host) = &project.ssh_host {
+                ensure!(!project.folders.is_empty(), "Проект без папок");
                 crate::cli::env::validate_ssh_target(host, &project.folders[0], &project.folders)?;
             }
             project_ids.insert(project.id.as_str());
@@ -810,8 +837,8 @@ impl Workspace {
                 project_ids.contains(chat.project_id.as_str()),
                 "Чат ссылается на отсутствующий проект"
             );
-            ensure!(!chat.folders.is_empty(), "Чат без рабочего окружения");
             if let Some(host) = &chat.ssh_host {
+                ensure!(!chat.folders.is_empty(), "Чат без рабочего окружения");
                 crate::cli::env::validate_ssh_target(host, &chat.folders[0], &chat.folders)?;
             }
             chat_ids.insert(chat.id.as_str());

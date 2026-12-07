@@ -6,6 +6,7 @@ enum PaletteAction {
     SelectChat(String),
     JumpAttention,
     NewChat,
+    NewQuickChat,
     NewProject,
     NewGroup,
     ToggleTheme,
@@ -80,6 +81,12 @@ impl Shell {
                 subtitle: "Создать чат в текущем проекте".into(),
                 badge: Some("Ctrl+N".into()),
                 action: PaletteAction::NewChat,
+            },
+            PaletteEntry {
+                title: "Новый чат без проекта".into(),
+                subtitle: "Создать быстрый чат в разделе «Без проекта»".into(),
+                badge: None,
+                action: PaletteAction::NewQuickChat,
             },
             PaletteEntry {
                 title: "Создать проект".into(),
@@ -218,6 +225,7 @@ impl Shell {
                 self.jump_to_attention_chat(window, cx);
             }
             PaletteAction::NewChat => self.new_chat_in_active_project(window, cx),
+            PaletteAction::NewQuickChat => self.new_quick_chat(window, cx),
             PaletteAction::NewProject => self.edit(EditKind::Project(None), window, cx),
             PaletteAction::NewGroup => self.edit(EditKind::Group(None), window, cx),
             PaletteAction::ToggleTheme => {

@@ -16,6 +16,22 @@ pub fn is_deepseek_model(slug: &str) -> bool {
     slug.starts_with("deepseek-")
 }
 
+pub fn is_kimi_model(slug: &str) -> bool {
+    slug.starts_with("kimi-") || slug.starts_with("moonshot-")
+}
+
+pub fn is_glm_model(slug: &str) -> bool {
+    slug.starts_with("glm-")
+}
+
+pub fn is_openai_model(slug: &str) -> bool {
+    slug.starts_with("gpt-6")
+        || slug.starts_with("gpt-5")
+        || slug.starts_with("gpt-4")
+        || slug.starts_with("o3")
+        || slug.starts_with("o4-")
+}
+
 impl Catalog {
     pub fn deepseek_models() -> Vec<Model> {
         vec![
@@ -34,12 +50,115 @@ impl Catalog {
         ]
     }
 
-    pub fn append_deepseek(&mut self) {
-        for model in Self::deepseek_models() {
+    pub fn kimi_models() -> Vec<Model> {
+        vec![
+            Model {
+                slug: "kimi-k3.1-pro".into(),
+                family: "kimi-k3.1-pro".into(),
+                label: "Kimi K3.1 Pro".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "kimi-k3.1-pro-highspeed".into(),
+                family: "kimi-k3.1-pro-highspeed".into(),
+                label: "Kimi K3.1 Pro Highspeed".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "kimi-k3".into(),
+                family: "kimi-k3".into(),
+                label: "Kimi K3".into(),
+                effort: "default".into(),
+            },
+        ]
+    }
+
+    pub fn glm_models() -> Vec<Model> {
+        vec![
+            Model {
+                slug: "glm-5.4".into(),
+                family: "glm-5.4".into(),
+                label: "GLM-5.4".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "glm-5.3-flash".into(),
+                family: "glm-5.3-flash".into(),
+                label: "GLM-5.3 Flash".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "glm-5.2".into(),
+                family: "glm-5.2".into(),
+                label: "GLM-5.2".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "glm-5".into(),
+                family: "glm-5".into(),
+                label: "GLM-5".into(),
+                effort: "default".into(),
+            },
+        ]
+    }
+
+    pub fn openai_models() -> Vec<Model> {
+        vec![
+            Model {
+                slug: "gpt-6-astra".into(),
+                family: "gpt-6-astra".into(),
+                label: "GPT-6 Astra".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "gpt-6-sol".into(),
+                family: "gpt-6-sol".into(),
+                label: "GPT-6 Sol".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "gpt-6-luna".into(),
+                family: "gpt-6-luna".into(),
+                label: "GPT-6 Luna".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "gpt-5.4".into(),
+                family: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "gpt-5.4-mini".into(),
+                family: "gpt-5.4-mini".into(),
+                label: "GPT-5.4 Mini".into(),
+                effort: "default".into(),
+            },
+        ]
+    }
+
+    fn append_models(&mut self, models: Vec<Model>) {
+        for model in models {
             if !self.0.iter().any(|m| m.slug == model.slug) {
                 self.0.push(model);
             }
         }
+    }
+
+    pub fn append_deepseek(&mut self) {
+        self.append_models(Self::deepseek_models());
+    }
+
+    pub fn append_kimi(&mut self) {
+        self.append_models(Self::kimi_models());
+    }
+
+    pub fn append_glm(&mut self) {
+        self.append_models(Self::glm_models());
+    }
+
+    pub fn append_openai(&mut self) {
+        self.append_models(Self::openai_models());
     }
     pub fn parse(text: &str) -> Result<Self> {
         let mut models = Vec::new();

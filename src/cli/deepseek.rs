@@ -28,16 +28,114 @@ pub(super) fn turn(
     rx: &Receiver<AgentCommand>,
     tx: &EventSender,
 ) -> Result<bool> {
-    let api_key = config.deepseek_api_key.trim();
+    turn_openai_compat(
+        "DeepSeek",
+        &config.deepseek_api_key,
+        &config.deepseek_base_url,
+        "https://api.deepseek.com",
+        "deepseek-chat",
+        config,
+        history,
+        session_allowed_tools,
+        prompt,
+        rx,
+        tx,
+    )
+}
+
+pub(super) fn turn_kimi(
+    config: &LaunchConfig,
+    history: &mut Vec<(String, String)>,
+    session_allowed_tools: &mut HashSet<String>,
+    prompt: String,
+    rx: &Receiver<AgentCommand>,
+    tx: &EventSender,
+) -> Result<bool> {
+    turn_openai_compat(
+        "Kimi",
+        &config.kimi_api_key,
+        &config.kimi_base_url,
+        "https://api.moonshot.ai/v1",
+        "kimi-k3.1-pro",
+        config,
+        history,
+        session_allowed_tools,
+        prompt,
+        rx,
+        tx,
+    )
+}
+
+pub(super) fn turn_glm(
+    config: &LaunchConfig,
+    history: &mut Vec<(String, String)>,
+    session_allowed_tools: &mut HashSet<String>,
+    prompt: String,
+    rx: &Receiver<AgentCommand>,
+    tx: &EventSender,
+) -> Result<bool> {
+    turn_openai_compat(
+        "GLM",
+        &config.glm_api_key,
+        &config.glm_base_url,
+        "https://api.z.ai/api/paas/v4",
+        "glm-5.4",
+        config,
+        history,
+        session_allowed_tools,
+        prompt,
+        rx,
+        tx,
+    )
+}
+
+pub(super) fn turn_openai(
+    config: &LaunchConfig,
+    history: &mut Vec<(String, String)>,
+    session_allowed_tools: &mut HashSet<String>,
+    prompt: String,
+    rx: &Receiver<AgentCommand>,
+    tx: &EventSender,
+) -> Result<bool> {
+    turn_openai_compat(
+        "OpenAI",
+        &config.openai_api_key,
+        &config.openai_base_url,
+        "https://api.openai.com/v1",
+        "gpt-6-sol",
+        config,
+        history,
+        session_allowed_tools,
+        prompt,
+        rx,
+        tx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn turn_openai_compat(
+    provider_name: &str,
+    raw_api_key: &str,
+    raw_base_url: &str,
+    default_base_url: &str,
+    default_model: &str,
+    config: &LaunchConfig,
+    history: &mut Vec<(String, String)>,
+    session_allowed_tools: &mut HashSet<String>,
+    prompt: String,
+    rx: &Receiver<AgentCommand>,
+    tx: &EventSender,
+) -> Result<bool> {
+    let api_key = raw_api_key.trim();
     ensure!(
         !api_key.is_empty(),
-        "Укажите DeepSeek API Key в Настройках Quasar"
+        "Укажите {provider_name} API Key в Настройках Quasar"
     );
-    let model = config.model.as_deref().unwrap_or("deepseek-chat");
-    let base_url = if config.deepseek_base_url.trim().is_empty() {
-        "https://api.deepseek.com"
+    let model = config.model.as_deref().unwrap_or(default_model);
+    let base_url = if raw_base_url.trim().is_empty() {
+        default_base_url
     } else {
-        config.deepseek_base_url.trim().trim_end_matches('/')
+        raw_base_url.trim().trim_end_matches('/')
     };
     let endpoint = format!("{base_url}/chat/completions");
 
@@ -67,7 +165,7 @@ pub(super) fn turn(
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .build()
-        .context("Не удалось инициализировать HTTP-клиент DeepSeek")?;
+        .with_context(|| format!("Не удалось инициализировать HTTP-клиент {provider_name}"))?;
 
     let tools = tool_definitions();
     let mut final_assistant_text = String::new();
@@ -92,12 +190,12 @@ pub(super) fn turn(
             .header("Content-Type", "application/json")
             .body(body.to_string())
             .send()
-            .context("Ошибка запроса к DeepSeek API")?;
+            .with_context(|| format!("Ошибка запроса к {provider_name} API"))?;
 
         let status = response.status();
         if !status.is_success() {
             let err_body = response.text().unwrap_or_default();
-            bail!("DeepSeek API вернул {status}: {err_body}");
+            bail!("{provider_name} API вернул {status}: {err_body}");
         }
 
         let mut reader = BufReader::new(response);
@@ -125,7 +223,7 @@ pub(super) fn turn(
             line.clear();
             let n = reader
                 .read_line(&mut line)
-                .context("Ошибка чтения потока DeepSeek")?;
+                .with_context(|| format!("Ошибка чтения потока {provider_name}"))?;
             if n == 0 {
                 break;
             }
@@ -144,7 +242,7 @@ pub(super) fn turn(
                 continue;
             };
             if let Some(err) = val.get("error") {
-                bail!("DeepSeek API error: {err}");
+                bail!("{provider_name} API error: {err}");
             }
             let Some(choice) = val.get("choices").and_then(|c| c.get(0)) else {
                 continue;

@@ -15,6 +15,12 @@ fn main() {
         hook_dir: None,
         deepseek_api_key: String::new(),
         deepseek_base_url: String::new(),
+        kimi_api_key: String::new(),
+        kimi_base_url: String::new(),
+        glm_api_key: String::new(),
+        glm_base_url: String::new(),
+        openai_api_key: String::new(),
+        openai_base_url: String::new(),
         history: vec![],
     });
     let mut configured = false;
