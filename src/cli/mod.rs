@@ -205,6 +205,9 @@ fn spawn_session(config: &LaunchConfig, mailbox: &Option<Mailbox>) -> Result<Ses
         command
             .arg("--add-dir")
             .arg(mailbox.as_ref().unwrap().path());
+        if let Some(skills_dir) = user_skills_dir() {
+            command.arg("--add-dir").arg(skills_dir);
+        }
         if let Some(session) = &config.session_id {
             command.arg("--conversation").arg(session);
         }
@@ -853,6 +856,18 @@ fn path_within_root(candidate: &Path, root: &Path) -> bool {
         candidate.starts_with(root)
     }
 }
+fn user_skills_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let config_dir = PathBuf::from(home).join(".gemini").join("config");
+    if !config_dir.is_dir() {
+        return None;
+    }
+    let skills_dir = config_dir.join("skills");
+    if !skills_dir.exists() {
+        let _ = std::fs::create_dir_all(&skills_dir);
+    }
+    skills_dir.is_dir().then_some(skills_dir)
+}
 fn targets_outside_workspace(config: &LaunchConfig, args: &Value) -> bool {
     if config.ssh_host.is_some() {
         return false;
@@ -883,9 +898,11 @@ fn targets_outside_workspace(config: &LaunchConfig, args: &Value) -> bool {
         normalize_path(&config.cwd.join(raw))
     };
     let attachments_dir = config.hook_dir.as_ref().map(|h| h.join("attachments"));
+    let skills_dir = user_skills_dir();
     let roots = std::iter::once(&config.cwd)
         .chain(config.folders.iter())
-        .chain(attachments_dir.iter());
+        .chain(attachments_dir.iter())
+        .chain(skills_dir.iter());
     !roots
         .map(|r| normalize_path(r))
         .any(|root| path_within_root(&candidate, &root))

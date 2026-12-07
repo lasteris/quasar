@@ -8,6 +8,7 @@ mod palette;
 mod quota;
 mod settings;
 mod sidebar;
+mod skills_panel;
 mod workspace_tools;
 
 use agents::{AgentManager, PendingTurn, TurnSummary};
@@ -28,6 +29,7 @@ use quasar::{
 };
 use quota::QuotaState;
 use settings::SettingsPanel;
+use skills_panel::SkillsPanel;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -104,6 +106,7 @@ pub struct Shell {
     palette_open: bool,
     palette_input: Entity<InputState>,
     palette_selected: usize,
+    palette_scroll: ScrollHandle,
     attach_rx: Option<(String, mpsc::Receiver<Option<Vec<PathBuf>>>)>,
     export_rx: Option<mpsc::Receiver<std::result::Result<String, String>>>,
     file_index_cache: HashMap<String, Vec<String>>,
@@ -112,6 +115,7 @@ pub struct Shell {
     git_status_rx: Option<(String, mpsc::Receiver<Option<GitStatus>>)>,
     window_active: bool,
     git_panel: GitDiffPanel,
+    skills_panel: SkillsPanel,
     settings_panel: SettingsPanel,
     recent_chats: Vec<String>,
     mru_cycle_index: usize,
@@ -267,6 +271,7 @@ impl Shell {
             palette_open: false,
             palette_input,
             palette_selected: 0,
+            palette_scroll: ScrollHandle::new(),
             attach_rx: None,
             export_rx: None,
             file_index_cache: HashMap::new(),
@@ -275,6 +280,7 @@ impl Shell {
             git_status_rx: None,
             window_active: true,
             git_panel: GitDiffPanel::default(),
+            skills_panel: SkillsPanel::new(window, cx),
             settings_panel,
             recent_chats: Vec::new(),
             mru_cycle_index: 0,
@@ -1412,6 +1418,9 @@ impl Render for Shell {
             })
             .when(self.git_panel.open, |view| {
                 view.child(self.render_git_panel(window, cx))
+            })
+            .when(self.skills_panel.open, |view| {
+                view.child(self.render_skills_panel(window, cx))
             })
             .when(self.settings_panel.open, |view| {
                 view.child(self.render_settings(window, cx))

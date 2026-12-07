@@ -15,6 +15,7 @@ enum PaletteAction {
     RefreshQuota,
     OpenSettings,
     OpenGitDiff,
+    OpenSkills,
 }
 
 #[derive(Clone)]
@@ -29,6 +30,7 @@ impl Shell {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = true;
         self.palette_selected = 0;
+        self.palette_scroll.scroll_to_item(0);
         self.palette_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -132,6 +134,12 @@ impl Shell {
                 action: PaletteAction::OpenGitDiff,
             });
             commands.push(PaletteEntry {
+                title: "Открыть скиллы".into(),
+                subtitle: "Просмотр, создание и вставка глобальных и проектных скиллов".into(),
+                badge: None,
+                action: PaletteAction::OpenSkills,
+            });
+            commands.push(PaletteEntry {
                 title: "Найти в текущем чате".into(),
                 subtitle: "Поиск по сообщениям открытого чата".into(),
                 badge: Some("Ctrl+F".into()),
@@ -227,6 +235,7 @@ impl Shell {
             PaletteAction::ExportChat(id) => self.export_chat(&id, cx),
             PaletteAction::RefreshQuota => self.refresh_quota(cx),
             PaletteAction::OpenSettings => self.open_settings(window, cx),
+            PaletteAction::OpenSkills => self.open_skills_panel(window, cx),
             PaletteAction::OpenGitDiff => {
                 if let Some(chat) = self
                     .workspace
@@ -378,6 +387,7 @@ impl Shell {
                 "down" => {
                     if !entries.is_empty() {
                         self.palette_selected = (self.palette_selected + 1) % entries.len();
+                        self.palette_scroll.scroll_to_item(self.palette_selected);
                         cx.notify();
                     }
                     return;
@@ -389,6 +399,7 @@ impl Shell {
                         } else {
                             self.palette_selected - 1
                         };
+                        self.palette_scroll.scroll_to_item(self.palette_selected);
                         cx.notify();
                     }
                     return;
@@ -488,6 +499,7 @@ impl Shell {
             .id("palette-list")
             .max_h(px(360.))
             .overflow_y_scroll()
+            .track_scroll(&self.palette_scroll)
             .flex()
             .flex_col()
             .gap_1();
@@ -507,6 +519,7 @@ impl Shell {
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("palette-item-{idx}")))
+                        .flex_shrink_0()
                         .px_3()
                         .py_2()
                         .rounded_lg()

@@ -582,6 +582,18 @@ impl Shell {
                                                     this.pick_attachments(&attach_id, cx);
                                                 })),
                                         )
+                                        .child(
+                                            Button::new("open-skills-panel")
+                                                .icon(IconName::Layers)
+                                                .label("Скиллы")
+                                                .ghost()
+                                                .small()
+                                                .tooltip("Открыть панель глобальных и проектных скиллов")
+                                                .disabled(!self.loaded)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_skills_panel(window, cx);
+                                                })),
+                                        )
                                     }),
                             )
                             .child(
