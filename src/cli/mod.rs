@@ -882,7 +882,10 @@ fn targets_outside_workspace(config: &LaunchConfig, args: &Value) -> bool {
     } else {
         normalize_path(&config.cwd.join(raw))
     };
-    let roots = std::iter::once(&config.cwd).chain(config.folders.iter());
+    let attachments_dir = config.hook_dir.as_ref().map(|h| h.join("attachments"));
+    let roots = std::iter::once(&config.cwd)
+        .chain(config.folders.iter())
+        .chain(attachments_dir.iter());
     !roots
         .map(|r| normalize_path(r))
         .any(|root| path_within_root(&candidate, &root))

@@ -652,17 +652,19 @@ impl Shell {
         if paths.is_empty() {
             return;
         }
-        let root = self
+        let chat_folders: Vec<String> = self
             .workspace
             .chats
             .iter()
             .find(|c| c.id == chat_id)
-            .and_then(|c| c.folders.first())
-            .map(PathBuf::from);
+            .map(|c| c.folders.clone())
+            .unwrap_or_default();
+        let root = chat_folders.first().map(PathBuf::from);
         let mut current = self.composer.read(cx).value().to_string();
         let mut text_changed = false;
-        for path in paths {
-            if is_image_path(path) {
+        for raw_path in paths {
+            let path = stage_external_attachment(chat_id, raw_path, &chat_folders);
+            if is_image_path(&path) {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -671,11 +673,8 @@ impl Shell {
                     .pending_attachments
                     .entry(chat_id.to_owned())
                     .or_default();
-                if !list.iter().any(|a| a.path == *path) {
-                    list.push(PendingAttachment {
-                        path: path.clone(),
-                        name,
-                    });
+                if !list.iter().any(|a| a.path == path) {
+                    list.push(PendingAttachment { path, name });
                 }
                 continue;
             }
@@ -722,7 +721,7 @@ impl Shell {
                     paths.extend(ext.paths().iter().cloned());
                 }
                 ClipboardEntry::Image(img_data) => {
-                    if let Some(path) = save_pasted_image(img_data) {
+                    if let Some(path) = save_pasted_image(chat_id, img_data) {
                         pasted_images.push(path);
                     }
                 }
@@ -1054,7 +1053,42 @@ fn parse_pasted_image_path(text: &str) -> Option<PathBuf> {
     }
 }
 
-fn save_pasted_image(image: &gpui_kit::Image) -> Option<PathBuf> {
+fn stage_external_attachment(chat_id: &str, path: &std::path::Path, folders: &[String]) -> PathBuf {
+    if !path.is_file() {
+        return path.to_path_buf();
+    }
+    let hook_dir = hook_directory(chat_id);
+    let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let inside_workspace = folders.iter().any(|f| {
+        let base = std::fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f));
+        canon_path.starts_with(&base)
+    }) || std::fs::canonicalize(&hook_dir)
+        .map(|h| canon_path.starts_with(&h))
+        .unwrap_or_else(|_| path.starts_with(&hook_dir));
+    if inside_workspace {
+        return path.to_path_buf();
+    }
+    let dir = hook_dir.join("attachments");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return path.to_path_buf();
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "attachment".into());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let dest = dir.join(format!("{stamp}-{file_name}"));
+    if std::fs::copy(path, &dest).is_ok() {
+        dest
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn save_pasted_image(chat_id: &str, image: &gpui_kit::Image) -> Option<PathBuf> {
     let ext = match image.format {
         gpui_kit::ImageFormat::Png => "png",
         gpui_kit::ImageFormat::Jpeg => "jpg",
@@ -1066,7 +1100,7 @@ fn save_pasted_image(image: &gpui_kit::Image) -> Option<PathBuf> {
         gpui_kit::ImageFormat::Ico => "ico",
         gpui_kit::ImageFormat::Pnm => "pnm",
     };
-    let dir = std::env::temp_dir().join("quasar-pasted");
+    let dir = hook_directory(chat_id).join("attachments");
     std::fs::create_dir_all(&dir).ok()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

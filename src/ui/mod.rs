@@ -1433,6 +1433,6 @@ fn data_directory() -> PathBuf {
         .join("database")
 }
 
-fn hook_directory(chat_id: &str) -> PathBuf {
+pub(in crate::ui) fn hook_directory(chat_id: &str) -> PathBuf {
     data_directory().join("hooks").join(chat_id)
 }
