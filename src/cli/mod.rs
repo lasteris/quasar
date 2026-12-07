@@ -1,3 +1,4 @@
+mod deepseek;
 pub mod env;
 pub mod hooks;
 mod process;
@@ -39,6 +40,9 @@ pub struct LaunchConfig {
     pub mode: String,
     pub hook_executable: PathBuf,
     pub hook_dir: Option<PathBuf>,
+    pub deepseek_api_key: String,
+    pub deepseek_base_url: String,
+    pub history: Vec<(String, String)>,
 }
 enum AgentCommand {
     Prompt(String),
@@ -307,13 +311,17 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
         "Не удалось загрузить модели agy: {}",
         output.stderr
     );
-    let catalog = Catalog::parse(&output.stdout).with_context(|| output.stderr.clone())?;
+    let mut catalog = Catalog::parse(&output.stdout).with_context(|| output.stderr.clone())?;
+    if !config.deepseek_api_key.trim().is_empty() {
+        catalog.append_deepseek();
+    }
     if !["review", "policy"].contains(&config.mode.as_str()) {
         config.mode = "review".into();
     }
     tx.send(AgentEvent::Config(
         catalog.config(config.model.as_deref(), &config.mode),
     ));
+    let mut deepseek_history = std::mem::take(&mut config.history);
     let mut mailbox = if remote {
         None
     } else if let Some(dir) = config.hook_dir.clone() {
@@ -395,16 +403,33 @@ fn run(mut config: LaunchConfig, rx: &Receiver<AgentCommand>, tx: &EventSender) 
                 }
             }
             AgentCommand::Prompt(prompt) => {
-                match turn(
-                    &mut config,
-                    &catalog,
-                    &mut session,
-                    &mut mailbox,
-                    &mut session_allowed_tools,
-                    prompt,
-                    rx,
-                    tx,
-                ) {
+                let res = if config
+                    .model
+                    .as_deref()
+                    .is_some_and(protocol::is_deepseek_model)
+                {
+                    stop_session(&mut session, remote);
+                    deepseek::turn(
+                        &config,
+                        &mut deepseek_history,
+                        &mut session_allowed_tools,
+                        prompt,
+                        rx,
+                        tx,
+                    )
+                } else {
+                    turn(
+                        &mut config,
+                        &catalog,
+                        &mut session,
+                        &mut mailbox,
+                        &mut session_allowed_tools,
+                        prompt,
+                        rx,
+                        tx,
+                    )
+                };
+                match res {
                     Ok(true) => {
                         stop_session(&mut session, remote);
                         break;

@@ -11,7 +11,36 @@ pub struct Model {
 }
 #[derive(Debug, Clone)]
 pub struct Catalog(pub Vec<Model>);
+
+pub fn is_deepseek_model(slug: &str) -> bool {
+    slug.starts_with("deepseek-")
+}
+
 impl Catalog {
+    pub fn deepseek_models() -> Vec<Model> {
+        vec![
+            Model {
+                slug: "deepseek-chat".into(),
+                family: "deepseek-chat".into(),
+                label: "DeepSeek V3 (Chat)".into(),
+                effort: "default".into(),
+            },
+            Model {
+                slug: "deepseek-reasoner".into(),
+                family: "deepseek-reasoner".into(),
+                label: "DeepSeek R1 (Reasoner)".into(),
+                effort: "default".into(),
+            },
+        ]
+    }
+
+    pub fn append_deepseek(&mut self) {
+        for model in Self::deepseek_models() {
+            if !self.0.iter().any(|m| m.slug == model.slug) {
+                self.0.push(model);
+            }
+        }
+    }
     pub fn parse(text: &str) -> Result<Self> {
         let mut models = Vec::new();
         for line in text.lines() {

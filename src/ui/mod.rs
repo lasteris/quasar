@@ -1,6 +1,7 @@
 mod agents;
 mod chat;
 mod chat_actions;
+mod context_metrics;
 mod editor;
 mod git_panel;
 mod palette;
@@ -120,6 +121,9 @@ pub struct Shell {
     composer_popup_accept_requested: bool,
     pending_attachments: HashMap<String, Vec<PendingAttachment>>,
     composer_suggestions: HashMap<String, String>,
+    context_metrics_open: bool,
+    conv_action_rx: Option<mpsc::Receiver<std::result::Result<String, String>>>,
+    conv_action_status: Option<(bool, String)>,
 }
 
 impl Shell {
@@ -141,6 +145,9 @@ impl Shell {
             terminal_cmd: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Оставьте пустым для Windows Terminal")
             }),
+            deepseek_key: cx.new(|cx| InputState::new(window, cx).placeholder("sk-...")),
+            deepseek_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://api.deepseek.com")),
             tpl_slash: cx.new(|cx| InputState::new(window, cx).placeholder("команда (напр. pr)")),
             tpl_title: cx.new(|cx| InputState::new(window, cx).placeholder("Название шаблона")),
             tpl_body: cx.new(|cx| InputState::new(window, cx).placeholder("Текст промпта…")),
@@ -277,6 +284,9 @@ impl Shell {
             composer_popup_accept_requested: false,
             pending_attachments: HashMap::new(),
             composer_suggestions: HashMap::new(),
+            context_metrics_open: false,
+            conv_action_rx: None,
+            conv_action_status: None,
         };
         shell.start_initial_quota_fetch();
         shell
@@ -605,6 +615,13 @@ impl Shell {
         } else {
             None
         };
+        let history: Vec<(String, String)> = self
+            .workspace
+            .messages
+            .iter()
+            .filter(|m| m.chat_id == id && matches!(m.role.as_str(), "user" | "assistant"))
+            .map(|m| (m.role.clone(), m.text.clone()))
+            .collect();
         live.handle = Some(AgentHandle::spawn_with_wakeup(
             LaunchConfig {
                 executable: self.local_agy.clone(),
@@ -618,6 +635,9 @@ impl Shell {
                 hook_executable: std::env::current_exe()
                     .unwrap_or_else(|_| PathBuf::from("Quasar.exe")),
                 hook_dir: Some(hook_directory(id)),
+                deepseek_api_key: self.workspace.settings.deepseek_api_key.clone(),
+                deepseek_base_url: self.workspace.settings.deepseek_base_url.clone(),
+                history,
             },
             Some(self.wakeup.clone()),
         ));
@@ -1150,6 +1170,16 @@ impl Shell {
             self.attach_rx = None;
             changed = true;
         }
+        if let Some(rx) = &self.conv_action_rx
+            && let Ok(result) = rx.try_recv()
+        {
+            self.conv_action_status = Some(match result {
+                Ok(msg) => (false, msg),
+                Err(err) => (true, err),
+            });
+            self.conv_action_rx = None;
+            changed = true;
+        }
         if let Some(rx) = &self.export_rx
             && let Ok(result) = rx.try_recv()
         {
@@ -1376,6 +1406,9 @@ impl Render for Shell {
             })
             .when(self.quota.open, |view| {
                 view.child(self.render_quota_panel(window, cx))
+            })
+            .when(self.context_metrics_open, |view| {
+                view.child(self.render_context_metrics_dialog(window, cx))
             })
             .when(self.git_panel.open, |view| {
                 view.child(self.render_git_panel(window, cx))

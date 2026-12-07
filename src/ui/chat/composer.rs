@@ -366,6 +366,7 @@ impl Shell {
                         if this.palette_open
                             || this.settings_panel.open
                             || this.git_panel.open
+                            || this.context_metrics_open
                             || this.editor.is_some()
                         {
                             return;

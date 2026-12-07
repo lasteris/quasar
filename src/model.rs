@@ -47,6 +47,9 @@ fn default_editor_cmd() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_deepseek_base_url() -> String {
+    "https://api.deepseek.com".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
@@ -58,6 +61,10 @@ pub struct AppSettings {
     pub terminal_command: String,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub deepseek_api_key: String,
+    #[serde(default = "default_deepseek_base_url")]
+    pub deepseek_base_url: String,
 }
 
 impl Default for AppSettings {
@@ -67,6 +74,8 @@ impl Default for AppSettings {
             editor_command: "code".into(),
             terminal_command: String::new(),
             notifications_enabled: true,
+            deepseek_api_key: String::new(),
+            deepseek_base_url: default_deepseek_base_url(),
         }
     }
 }

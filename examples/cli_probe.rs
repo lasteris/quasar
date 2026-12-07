@@ -13,6 +13,9 @@ fn main() {
         mode: "review".into(),
         hook_executable: PathBuf::from(&args[2]),
         hook_dir: None,
+        deepseek_api_key: String::new(),
+        deepseek_base_url: String::new(),
+        history: vec![],
     });
     let mut configured = false;
     let mut sent = false;

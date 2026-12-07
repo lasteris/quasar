@@ -407,6 +407,7 @@ impl Shell {
             && !self.palette_open
             && !self.settings_panel.open
             && !self.git_panel.open
+            && !self.context_metrics_open
             && self.editor.is_none()
             && key == "enter"
         {
@@ -418,6 +419,7 @@ impl Shell {
         if !self.palette_open
             && !self.settings_panel.open
             && !self.git_panel.open
+            && !self.context_metrics_open
             && self.editor.is_none()
             && event.keystroke.modifiers.alt
             && !ctrl
@@ -433,6 +435,7 @@ impl Shell {
         if !self.palette_open
             && !self.settings_panel.open
             && !self.git_panel.open
+            && !self.context_metrics_open
             && self.editor.is_none()
             && matches!(key, "down" | "up" | "tab")
             && self.try_composer_popup_key(key, window, cx)
@@ -448,6 +451,9 @@ impl Shell {
                 cx.notify();
             } else if self.quota.open {
                 self.quota.open = false;
+                cx.notify();
+            } else if self.context_metrics_open {
+                self.context_metrics_open = false;
                 cx.notify();
             } else if self.find_open {
                 self.close_find(window, cx);

@@ -540,7 +540,9 @@ impl Shell {
                                 })
                                 .when(!waiting_permission && busy, |s| {
                                     s.child(
-                                        div().size(px(7.)).rounded_full().bg(rgb(colors.accent)),
+                                        gpui_kit::component::spinner::Spinner::new()
+                                            .xsmall()
+                                            .color(rgb(colors.warning).into()),
                                     )
                                 })
                                 .when(!waiting_permission && !busy && unread, |s| {

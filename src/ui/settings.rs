@@ -5,6 +5,8 @@ pub(super) struct SettingsPanel {
     pub open: bool,
     pub editor_cmd: Entity<InputState>,
     pub terminal_cmd: Entity<InputState>,
+    pub deepseek_key: Entity<InputState>,
+    pub deepseek_url: Entity<InputState>,
     pub tpl_slash: Entity<InputState>,
     pub tpl_title: Entity<InputState>,
     pub tpl_body: Entity<InputState>,
@@ -17,11 +19,19 @@ impl Shell {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor_val = self.workspace.settings.editor_command.clone();
         let term_val = self.workspace.settings.terminal_command.clone();
+        let ds_key = self.workspace.settings.deepseek_api_key.clone();
+        let ds_url = self.workspace.settings.deepseek_base_url.clone();
         self.settings_panel.editor_cmd.update(cx, |s, cx| {
             s.set_value(editor_val, window, cx);
         });
         self.settings_panel.terminal_cmd.update(cx, |s, cx| {
             s.set_value(term_val, window, cx);
+        });
+        self.settings_panel.deepseek_key.update(cx, |s, cx| {
+            s.set_value(ds_key, window, cx);
+        });
+        self.settings_panel.deepseek_url.update(cx, |s, cx| {
+            s.set_value(ds_url, window, cx);
         });
         self.settings_panel.error = None;
         self.settings_panel.notice = None;
@@ -51,7 +61,54 @@ impl Shell {
             .value()
             .trim()
             .to_owned();
+        let prev_ds_key = self.workspace.settings.deepseek_api_key.clone();
+        let prev_ds_url = self.workspace.settings.deepseek_base_url.clone();
+        self.workspace.settings.deepseek_api_key = self
+            .settings_panel
+            .deepseek_key
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let url = self
+            .settings_panel
+            .deepseek_url
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        self.workspace.settings.deepseek_base_url = if url.is_empty() {
+            "https://api.deepseek.com".into()
+        } else {
+            url
+        };
+        let ds_changed = prev_ds_key != self.workspace.settings.deepseek_api_key
+            || prev_ds_url != self.workspace.settings.deepseek_base_url;
         self.save();
+        if ds_changed {
+            let idle_ids: Vec<String> = self
+                .workspace
+                .chats
+                .iter()
+                .map(|c| c.id.clone())
+                .filter(|id| {
+                    self.agents
+                        .get(id)
+                        .is_some_and(|a| !a.busy && !a.connecting && a.handle.is_some())
+                })
+                .collect();
+            for id in idle_ids {
+                if let Some(live) = self.agents.get_mut(&id)
+                    && let Some(handle) = live.handle.take()
+                {
+                    std::thread::spawn(move || drop(handle));
+                }
+            }
+            if let Some(selected) = self.workspace.selected_chat.clone() {
+                self.connect_chat(&selected);
+            }
+        }
         self.settings_panel.notice = Some("Настройки сохранены".into());
         cx.notify();
     }
@@ -306,10 +363,14 @@ impl Shell {
                                     .child(Input::new(&self.settings_panel.editor_cmd))
                                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Команда терминала (пусто = авто wt / powershell)"))
                                     .child(Input::new(&self.settings_panel.terminal_cmd))
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("DeepSeek API Key (для deepseek-chat / deepseek-reasoner)"))
+                                    .child(Input::new(&self.settings_panel.deepseek_key))
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("DeepSeek Base URL"))
+                                    .child(Input::new(&self.settings_panel.deepseek_url))
                                     .child(
                                         div().flex().gap_2().child(
                                             Button::new("save-settings-btn")
-                                                .label("Сохранить команды")
+                                                .label("Сохранить настройки")
                                                 .primary()
                                                 .small()
                                                 .on_click(cx.listener(|this, _, _, cx| {

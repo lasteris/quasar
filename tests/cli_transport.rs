@@ -18,6 +18,9 @@ fn launch(folder: &std::path::Path, session: Option<&str>, model: Option<&str>) 
         mode: "review".into(),
         hook_executable: PathBuf::from(env!("CARGO_BIN_EXE_quasar-hook")),
         hook_dir: None,
+        deepseek_api_key: String::new(),
+        deepseek_base_url: String::new(),
+        history: vec![],
     })
 }
 fn next(handle: &AgentHandle) -> AgentEvent {
@@ -315,6 +318,9 @@ fn multiple_turns_reuse_single_subprocess_and_stable_hook_directory() {
         mode: "review".into(),
         hook_executable: PathBuf::from(env!("CARGO_BIN_EXE_quasar-hook")),
         hook_dir: Some(hook_dir.clone()),
+        deepseek_api_key: String::new(),
+        deepseek_base_url: String::new(),
+        history: vec![],
     });
     catalog(&handle);
     let mut outputs = Vec::new();

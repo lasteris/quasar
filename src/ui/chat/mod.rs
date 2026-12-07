@@ -104,6 +104,17 @@ impl Shell {
                 )
                 .child(self.quota_indicator(chat.as_ref(), colors, cx))
                 .child(
+                    Button::new("open-context-metrics")
+                        .icon(IconName::Layers)
+                        .ghost()
+                        .tooltip("Состояние контекста и памяти (группы / проекты / чаты)")
+                        .disabled(!self.loaded)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_metrics_open = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
                     Button::new("open-settings")
                         .icon(IconName::Settings)
                         .ghost()
