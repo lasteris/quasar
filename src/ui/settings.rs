@@ -271,14 +271,14 @@ impl Shell {
             ("Ключ не задан", colors.panel, colors.muted)
         };
         div()
-            .p_4()
+            .p_3()
             .rounded_xl()
             .bg(rgb(colors.card))
             .border_1()
             .border_color(rgb(colors.border))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -318,28 +318,38 @@ impl Shell {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .flex_row()
+                    .gap_2()
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(colors.muted))
-                            .child("API Key"),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child("API Key"),
+                            )
+                            .child(Input::new(key_input)),
                     )
-                    .child(Input::new(key_input)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(colors.muted))
-                            .child("Base URL"),
-                    )
-                    .child(Input::new(url_input)),
+                            .w(px(210.))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child("Base URL"),
+                            )
+                            .child(Input::new(url_input)),
+                    ),
             )
     }
 
@@ -872,20 +882,65 @@ impl Shell {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .overflow_hidden()
                             .flex()
                             .flex_row()
                             .child(sidebar_nav)
-                            .child(
+                            .child({
+                                let scroll_max = self.settings_panel.scroll_handle.max_offset();
+                                let scroll_view = self.settings_panel.scroll_handle.bounds().size;
+                                let scroll_off = self.settings_panel.scroll_handle.offset();
+                                let scrollbar =
+                                    if scroll_max.y > px(1.0) && scroll_view.height > px(1.0) {
+                                        let max_y = f32::from(scroll_max.y);
+                                        let view_h = f32::from(scroll_view.height);
+                                        let track_h = (view_h - 16.0).max(24.0);
+                                        let thumb_h = ((view_h / (view_h + max_y)) * track_h)
+                                            .clamp(28.0, track_h);
+                                        let progress =
+                                            (-f32::from(scroll_off.y) / max_y).clamp(0.0, 1.0);
+                                        let thumb_top = progress * (track_h - thumb_h);
+                                        Some(
+                                            div()
+                                                .absolute()
+                                                .top_2()
+                                                .bottom_2()
+                                                .right_1()
+                                                .w(px(5.))
+                                                .rounded_full()
+                                                .child(
+                                                    div()
+                                                        .mt(px(thumb_top))
+                                                        .w(px(5.))
+                                                        .h(px(thumb_h))
+                                                        .rounded_full()
+                                                        .bg(rgb(colors.border)),
+                                                ),
+                                        )
+                                    } else {
+                                        None
+                                    };
+
                                 div()
-                                    .id("settings-scroll")
+                                    .relative()
                                     .flex_1()
+                                    .h_full()
+                                    .max_h_full()
                                     .min_w_0()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.settings_panel.scroll_handle)
-                                    .p_5()
-                                    .child(content),
-                            ),
+                                    .child(
+                                        div()
+                                            .id("settings-scroll")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.settings_panel.scroll_handle)
+                                            .on_scroll(cx.listener(|_, _, _, cx| {
+                                                cx.notify();
+                                            }))
+                                            .child(div().p_5().pr_6().child(content)),
+                                    )
+                                    .children(scrollbar)
+                            }),
                     )
                     .child(
                         div()
