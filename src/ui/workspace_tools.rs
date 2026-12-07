@@ -104,7 +104,18 @@ pub(super) fn git_cache_key(ssh_host: Option<&str>, folder: &str) -> String {
 }
 
 pub(super) fn open_in_explorer(folder: &str) {
-    let _ = Command::new("explorer").arg(folder).spawn();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("explorer").arg(folder).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(folder).spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(folder).spawn();
+    }
 }
 
 pub(super) fn open_in_terminal(folder: &str, custom_cmd: &str) {
@@ -130,14 +141,39 @@ pub(super) fn open_in_terminal(folder: &str, custom_cmd: &str) {
             }
         }
     }
-    if Command::new("wt").args(["-d", folder]).spawn().is_err() {
-        let _ = Command::new("powershell")
-            .args([
-                "-NoExit",
-                "-Command",
-                &format!("Set-Location -LiteralPath '{}'", folder.replace('\'', "''")),
-            ])
+    #[cfg(target_os = "windows")]
+    {
+        if Command::new("wt").args(["-d", folder]).spawn().is_err() {
+            let _ = Command::new("powershell")
+                .args([
+                    "-NoExit",
+                    "-Command",
+                    &format!("Set-Location -LiteralPath '{}'", folder.replace('\'', "''")),
+                ])
+                .spawn();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open")
+            .args(["-a", "Terminal", folder])
             .spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        for term in [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "alacritty",
+            "kitty",
+            "wezterm",
+        ] {
+            if Command::new(term).current_dir(folder).spawn().is_ok() {
+                break;
+            }
+        }
     }
 }
 
