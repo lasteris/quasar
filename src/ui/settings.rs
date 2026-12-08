@@ -826,6 +826,7 @@ impl Shell {
 
         div()
             .id("settings-backdrop")
+            .occlude()
             .absolute()
             .inset_0()
             .bg(rgba(0x00000088))
@@ -833,6 +834,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .p_6()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings_panel.open = false;
                 cx.notify();
@@ -840,8 +842,9 @@ impl Shell {
             .child(
                 div()
                     .id("settings-dialog")
+                    .occlude()
                     .w(px(760.))
-                    .h(px(580.))
+                    .h(px(640.))
                     .max_h(relative(0.9))
                     .overflow_hidden()
                     .rounded_xl()
