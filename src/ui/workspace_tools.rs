@@ -1,5 +1,8 @@
 use super::*;
-use quasar::format::{GitChangedFile, GitStatus, parse_git_changed_files, parse_git_status_output};
+use quasar::format::{
+    GitChangedFile, GitCommitEntry, GitStatus, parse_git_changed_files, parse_git_log_output,
+    parse_git_numstat, parse_git_status_output,
+};
 use std::{
     path::Path,
     process::{Command, Stdio},
@@ -16,6 +19,16 @@ fn background_command(program: &str) -> Command {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+fn background_command_with_stderr(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -57,7 +70,9 @@ pub(super) fn run_git_file_action(
                 posix_quote(file_path)
             ),
             "unstage" => format!(
-                "git -C {} reset HEAD -- {}",
+                "git -C {} reset HEAD -- {} 2>/dev/null || git -C {} rm --cached -- {}",
+                posix_quote(folder),
+                posix_quote(file_path),
                 posix_quote(folder),
                 posix_quote(file_path)
             ),
@@ -66,35 +81,141 @@ pub(super) fn run_git_file_action(
                 posix_quote(folder),
                 posix_quote(file_path)
             ),
+            "discard_untracked" => format!(
+                "git -C {} clean -f -- {}",
+                posix_quote(folder),
+                posix_quote(file_path)
+            ),
+            "stage_all" => format!("git -C {} add -A", posix_quote(folder)),
+            "unstage_all" => format!("git -C {} reset HEAD", posix_quote(folder)),
             _ => return Err("Неизвестное действие git".into()),
         };
         let mut args = quasar::cli::env::ssh_base_options(10);
         args.push(host.to_owned());
         args.push(cmd);
-        let out = background_command("ssh")
+        let out = background_command_with_stderr("ssh")
             .args(&args)
             .output()
             .map_err(|e| e.to_string())?;
         if out.status.success() {
             Ok(())
         } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            Err(if err.is_empty() {
+                "Ошибка выполнения команды git по SSH".into()
+            } else {
+                err
+            })
         }
     } else {
+        if action == "unstage" {
+            let out = background_command_with_stderr("git")
+                .args(["-C", folder, "reset", "HEAD", "--", file_path])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                return Ok(());
+            }
+            // Fallback for unborn HEAD (initial commit not yet created)
+            let fallback = background_command_with_stderr("git")
+                .args(["-C", folder, "rm", "--cached", "--", file_path])
+                .output()
+                .map_err(|e| e.to_string())?;
+            return if fallback.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+            };
+        }
         let args: Vec<&str> = match action {
             "stage" => vec!["-C", folder, "add", "--", file_path],
-            "unstage" => vec!["-C", folder, "reset", "HEAD", "--", file_path],
             "discard" => vec!["-C", folder, "checkout", "--", file_path],
+            "discard_untracked" => vec!["-C", folder, "clean", "-f", "--", file_path],
+            "stage_all" => vec!["-C", folder, "add", "-A"],
+            "unstage_all" => vec!["-C", folder, "reset", "HEAD"],
             _ => return Err("Неизвестное действие git".into()),
         };
-        let out = background_command("git")
+        let out = background_command_with_stderr("git")
             .args(&args)
             .output()
             .map_err(|e| e.to_string())?;
         if out.status.success() {
             Ok(())
         } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            Err(if err.is_empty() {
+                "Ошибка выполнения команды git".into()
+            } else {
+                err
+            })
+        }
+    }
+}
+
+pub(super) fn run_git_commit(
+    folder: &str,
+    ssh_host: Option<&str>,
+    message: &str,
+) -> std::result::Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Введите сообщение коммита".into());
+    }
+    if let Some(host) = ssh_host {
+        let cmd = format!(
+            "git -C {} commit -m {}",
+            posix_quote(folder),
+            posix_quote(trimmed)
+        );
+        let mut args = quasar::cli::env::ssh_base_options(15);
+        args.push(host.to_owned());
+        args.push(cmd);
+        let out = background_command_with_stderr("ssh")
+            .args(&args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            let first_line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("Коммит создан")
+                .trim()
+                .to_owned();
+            Ok(first_line)
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            let out_msg = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            Err(if !err.is_empty() {
+                err
+            } else if !out_msg.is_empty() {
+                out_msg
+            } else {
+                "Не удалось создать коммит".into()
+            })
+        }
+    } else {
+        let out = background_command_with_stderr("git")
+            .args(["-C", folder, "commit", "-m", trimmed])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            let first_line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("Коммит создан")
+                .trim()
+                .to_owned();
+            Ok(first_line)
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            let out_msg = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            Err(if !err.is_empty() {
+                err
+            } else if !out_msg.is_empty() {
+                out_msg
+            } else {
+                "Не удалось создать коммит".into()
+            })
         }
     }
 }
@@ -272,15 +393,29 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum GitDiffScope {
+    #[default]
+    All,
+    Staged,
+    Unstaged,
+}
+
 pub(super) struct GitDiffSnapshot {
+    pub status: Option<GitStatus>,
     pub files: Vec<GitChangedFile>,
+    pub commits: Vec<GitCommitEntry>,
     pub diff: String,
+    pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 pub(super) fn fetch_git_diff_blocking(
     folder: &str,
     ssh_host: Option<&str>,
     file_filter: Option<&str>,
+    scope: GitDiffScope,
+    commit_hash: Option<&str>,
 ) -> GitDiffSnapshot {
     let status_out = if let Some(host) = ssh_host {
         let cmd = format!(
@@ -297,51 +432,169 @@ pub(super) fn fetch_git_diff_blocking(
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .unwrap_or_default()
     };
-    let files = parse_git_changed_files(&status_out);
+    let status = parse_git_status_output(&status_out);
+    let mut files = parse_git_changed_files(&status_out);
 
-    let mut raw_diff = if let Some(host) = ssh_host {
-        let filter_arg = file_filter
-            .map(|f| format!(" -- {}", posix_quote(f)))
-            .unwrap_or_default();
+    // Fetch per-file +/- line stats
+    if !files.is_empty() {
+        let numstat_out = if let Some(host) = ssh_host {
+            let cmd = format!(
+                "git -C {} diff --numstat HEAD 2>/dev/null || git -C {} diff --numstat",
+                posix_quote(folder),
+                posix_quote(folder)
+            );
+            run_ssh_capture(host, &cmd).unwrap_or_default()
+        } else {
+            background_command("git")
+                .args(["-C", folder, "diff", "--numstat", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .unwrap_or_else(|| {
+                    background_command("git")
+                        .args(["-C", folder, "diff", "--numstat"])
+                        .output()
+                        .ok()
+                        .and_then(|o| String::from_utf8(o.stdout).ok())
+                        .unwrap_or_default()
+                })
+        };
+        let stats = parse_git_numstat(&numstat_out);
+        for file in &mut files {
+            if let Some(&(a, r)) = stats.get(&file.path) {
+                file.added = a;
+                file.removed = r;
+            }
+        }
+    }
+
+    // Fetch recent commits for History tab
+    let log_out = if let Some(host) = ssh_host {
         let cmd = format!(
-            "git -C {} diff HEAD{filter_arg} 2>/dev/null || git -C {} diff{filter_arg}",
-            posix_quote(folder),
+            "git -C {} log -n 25 --format=%h%x1f%H%x1f%an%x1f%ar%x1f%s 2>/dev/null",
             posix_quote(folder)
         );
         run_ssh_capture(host, &cmd).unwrap_or_default()
     } else {
-        let mut args = vec!["-C", folder, "diff", "HEAD"];
-        if let Some(f) = file_filter {
-            args.push("--");
-            args.push(f);
-        }
-        let head_diff = background_command("git")
-            .args(&args)
+        background_command("git")
+            .args([
+                "-C",
+                folder,
+                "log",
+                "-n",
+                "25",
+                "--format=%h%x1f%H%x1f%an%x1f%ar%x1f%s",
+            ])
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok());
-        head_diff.unwrap_or_else(|| {
-            let mut fallback = vec!["-C", folder, "diff"];
-            if let Some(f) = file_filter {
-                fallback.push("--");
-                fallback.push(f);
-            }
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .unwrap_or_default()
+    };
+    let commits = parse_git_log_output(&log_out);
+
+    let mut raw_diff = if let Some(hash) = commit_hash {
+        if let Some(host) = ssh_host {
+            let cmd = format!(
+                "git -C {} show --patch --no-color {} 2>/dev/null",
+                posix_quote(folder),
+                posix_quote(hash)
+            );
+            run_ssh_capture(host, &cmd).unwrap_or_default()
+        } else {
             background_command("git")
-                .args(&fallback)
+                .args(["-C", folder, "show", "--patch", "--no-color", hash])
                 .output()
                 .ok()
+                .filter(|o| o.status.success())
                 .and_then(|o| String::from_utf8(o.stdout).ok())
                 .unwrap_or_default()
-        })
+        }
+    } else if let Some(host) = ssh_host {
+        let filter_arg = file_filter
+            .map(|f| format!(" -- {}", posix_quote(f)))
+            .unwrap_or_default();
+        let cmd = match scope {
+            GitDiffScope::Staged => format!(
+                "git -C {} diff --cached{filter_arg}",
+                posix_quote(folder)
+            ),
+            GitDiffScope::Unstaged => {
+                format!("git -C {} diff{filter_arg}", posix_quote(folder))
+            }
+            GitDiffScope::All => format!(
+                "git -C {} diff HEAD{filter_arg} 2>/dev/null || git -C {} diff{filter_arg}",
+                posix_quote(folder),
+                posix_quote(folder)
+            ),
+        };
+        run_ssh_capture(host, &cmd).unwrap_or_default()
+    } else {
+        match scope {
+            GitDiffScope::Staged => {
+                let mut args = vec!["-C", folder, "diff", "--cached"];
+                if let Some(f) = file_filter {
+                    args.push("--");
+                    args.push(f);
+                }
+                background_command("git")
+                    .args(&args)
+                    .output()
+                    .ok()
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .unwrap_or_default()
+            }
+            GitDiffScope::Unstaged => {
+                let mut args = vec!["-C", folder, "diff"];
+                if let Some(f) = file_filter {
+                    args.push("--");
+                    args.push(f);
+                }
+                background_command("git")
+                    .args(&args)
+                    .output()
+                    .ok()
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .unwrap_or_default()
+            }
+            GitDiffScope::All => {
+                let mut args = vec!["-C", folder, "diff", "HEAD"];
+                if let Some(f) = file_filter {
+                    args.push("--");
+                    args.push(f);
+                }
+                let head_diff = background_command("git")
+                    .args(&args)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok());
+                head_diff.unwrap_or_else(|| {
+                    let mut fallback = vec!["-C", folder, "diff"];
+                    if let Some(f) = file_filter {
+                        fallback.push("--");
+                        fallback.push(f);
+                    }
+                    background_command("git")
+                        .args(&fallback)
+                        .output()
+                        .ok()
+                        .and_then(|o| String::from_utf8(o.stdout).ok())
+                        .unwrap_or_default()
+                })
+            }
+        }
     };
 
-    // Show contents of untracked (`??`) files when selected individually.
-    if raw_diff.trim().is_empty()
+    // Show contents of untracked (`??`) files when selected individually (outside Staged/History).
+    if commit_hash.is_none()
+        && scope != GitDiffScope::Staged
+        && raw_diff.trim().is_empty()
         && let Some(file) = file_filter
         && files
             .iter()
-            .any(|f| f.path == file && f.status.contains('?'))
+            .any(|f| f.path == file && f.is_untracked())
     {
         let content = if let Some(host) = ssh_host {
             let cmd = format!(
@@ -373,14 +626,21 @@ pub(super) fn fetch_git_diff_blocking(
         }
     }
 
-    const MAX_CHARS: usize = 40_000;
+    const MAX_CHARS: usize = 80_000;
     let diff = if raw_diff.chars().count() > MAX_CHARS {
         let clipped: String = raw_diff.chars().take(MAX_CHARS).collect();
         format!("{clipped}\n\n… (diff сокращён для быстрого отображения)")
     } else {
         raw_diff
     };
-    GitDiffSnapshot { files, diff }
+    GitDiffSnapshot {
+        status,
+        files,
+        commits,
+        diff,
+        error: None,
+        notice: None,
+    }
 }
 
 fn collect_project_files(folders: &[String]) -> Vec<String> {

@@ -308,12 +308,84 @@ pub fn extract_at_mention(text: &str) -> Option<(usize, String)> {
 pub struct GitStatus {
     pub branch: String,
     pub dirty_count: usize,
+    pub ahead: usize,
+    pub behind: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitChangedFile {
     pub status: String,
+    pub index_status: char,
+    pub worktree_status: char,
     pub path: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl GitChangedFile {
+    pub fn is_untracked(&self) -> bool {
+        self.index_status == '?' && self.worktree_status == '?'
+    }
+
+    pub fn is_staged(&self) -> bool {
+        !self.is_untracked() && self.index_status != ' '
+    }
+
+    pub fn is_unstaged(&self) -> bool {
+        self.is_untracked() || self.worktree_status != ' '
+    }
+
+    pub fn staged_badge(&self) -> String {
+        if self.index_status == ' ' {
+            String::new()
+        } else {
+            self.index_status.to_string()
+        }
+    }
+
+    pub fn unstaged_badge(&self) -> String {
+        if self.is_untracked() {
+            "??".to_owned()
+        } else if self.worktree_status == ' ' {
+            String::new()
+        } else {
+            self.worktree_status.to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommitEntry {
+    pub hash: String,
+    pub full_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub relative_date: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnifiedDiffLineKind {
+    Context,
+    Added,
+    Removed,
+    HunkHeader,
+    Meta,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnifiedDiffLine {
+    pub kind: UnifiedDiffLineKind,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffFileSection {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub lines: Vec<UnifiedDiffLine>,
 }
 
 pub fn parse_git_changed_files(output: &str) -> Vec<GitChangedFile> {
@@ -325,6 +397,9 @@ pub fn parse_git_changed_files(output: &str) -> Vec<GitChangedFile> {
         if !line.is_char_boundary(2) || !line.is_char_boundary(3) {
             continue;
         }
+        let mut status_chars = line[..2].chars();
+        let index_status = status_chars.next().unwrap_or(' ');
+        let worktree_status = status_chars.next().unwrap_or(' ');
         let status = line[..2].trim().to_owned();
         let raw_path = line[3..].trim();
         // Handle renames/copies: `R  old -> new` or `C  old -> new`
@@ -338,10 +413,256 @@ pub fn parse_git_changed_files(output: &str) -> Vec<GitChangedFile> {
         };
         let path = unquote_git_path(effective);
         if !path.is_empty() {
-            files.push(GitChangedFile { status, path });
+            files.push(GitChangedFile {
+                status,
+                index_status,
+                worktree_status,
+                path,
+                added: 0,
+                removed: 0,
+            });
         }
     }
     files
+}
+
+pub fn parse_git_numstat(output: &str) -> std::collections::HashMap<String, (usize, usize)> {
+    let mut map = std::collections::HashMap::new();
+    for line in output.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(add_s) = parts.next() else { continue };
+        let Some(rem_s) = parts.next() else { continue };
+        let Some(raw_path) = parts.next() else {
+            continue;
+        };
+        let added = add_s.trim().parse::<usize>().unwrap_or(0);
+        let removed = rem_s.trim().parse::<usize>().unwrap_or(0);
+        let path = normalize_numstat_path(raw_path.trim());
+        if !path.is_empty() {
+            let entry = map.entry(path).or_insert((0, 0));
+            entry.0 += added;
+            entry.1 += removed;
+        }
+    }
+    map
+}
+
+fn normalize_numstat_path(raw: &str) -> String {
+    // Handle `dir/{old.rs => new.rs}` or `old.rs => new.rs`
+    if let (Some(open), Some(close)) = (raw.find('{'), raw.rfind('}'))
+        && open < close
+    {
+        let inner = &raw[open + 1..close];
+        if let Some((_, dest)) = inner.split_once(" => ") {
+            let prefix = &raw[..open];
+            let suffix = &raw[close + 1..];
+            let combined = format!("{prefix}{dest}{suffix}").replace("//", "/");
+            return unquote_git_path(&combined);
+        }
+    }
+    if let Some((_, dest)) = raw.rsplit_once(" => ") {
+        return unquote_git_path(dest);
+    }
+    unquote_git_path(raw)
+}
+
+pub fn parse_git_log_output(output: &str) -> Vec<GitCommitEntry> {
+    let mut commits = Vec::new();
+    for line in output.lines() {
+        let mut parts = line.splitn(5, '\x1f');
+        let Some(hash) = parts.next() else { continue };
+        let Some(full_hash) = parts.next() else {
+            continue;
+        };
+        let Some(author) = parts.next() else { continue };
+        let Some(relative_date) = parts.next() else {
+            continue;
+        };
+        let Some(subject) = parts.next() else {
+            continue;
+        };
+        if !hash.trim().is_empty() {
+            commits.push(GitCommitEntry {
+                hash: hash.trim().to_owned(),
+                full_hash: full_hash.trim().to_owned(),
+                author: author.trim().to_owned(),
+                relative_date: relative_date.trim().to_owned(),
+                subject: subject.trim().to_owned(),
+            });
+        }
+    }
+    commits
+}
+
+pub fn parse_unified_diff(diff: &str) -> Vec<DiffFileSection> {
+    let mut sections: Vec<DiffFileSection> = Vec::new();
+    let mut current: Option<DiffFileSection> = None;
+    let mut old_line: usize = 0;
+    let mut new_line: usize = 0;
+    let mut in_hunk = false;
+
+    for raw in diff.lines() {
+        if let Some(rest) = raw.strip_prefix("diff --git ") {
+            if let Some(sec) = current.take() {
+                sections.push(sec);
+            }
+            let path = rest
+                .rsplit_once(" b/")
+                .map(|(_, p)| unquote_git_path(p))
+                .unwrap_or_else(|| rest.to_owned());
+            current = Some(DiffFileSection {
+                path,
+                added: 0,
+                removed: 0,
+                lines: Vec::new(),
+            });
+            in_hunk = false;
+            continue;
+        }
+
+        if raw.starts_with("--- ") {
+            if current.is_none() {
+                current = Some(DiffFileSection {
+                    path: String::new(),
+                    added: 0,
+                    removed: 0,
+                    lines: Vec::new(),
+                });
+            }
+            continue;
+        }
+
+        if let Some(plus_path) = raw.strip_prefix("+++ ") {
+            let clean = plus_path
+                .strip_prefix("b/")
+                .unwrap_or(plus_path)
+                .trim();
+            if let Some(sec) = current.as_mut() {
+                if sec.path.is_empty() && clean != "/dev/null" {
+                    sec.path = unquote_git_path(clean);
+                }
+            } else if clean != "/dev/null" {
+                current = Some(DiffFileSection {
+                    path: unquote_git_path(clean),
+                    added: 0,
+                    removed: 0,
+                    lines: Vec::new(),
+                });
+            }
+            // Synthetic untracked diff has no `@@` hunk header, so initialize line numbers to 1.
+            if !in_hunk {
+                old_line = 1;
+                new_line = 1;
+            }
+            continue;
+        }
+
+        if raw.starts_with("index ")
+            || raw.starts_with("new file mode")
+            || raw.starts_with("deleted file mode")
+            || raw.starts_with("old mode")
+            || raw.starts_with("new mode")
+            || raw.starts_with("similarity index")
+            || raw.starts_with("rename from")
+            || raw.starts_with("rename to")
+        {
+            continue;
+        }
+
+        if raw.starts_with("@@ ") {
+            if let Some((o, n)) = parse_hunk_starts(raw) {
+                old_line = o;
+                new_line = n;
+                in_hunk = true;
+            }
+            let sec = current.get_or_insert_with(|| DiffFileSection {
+                path: String::new(),
+                added: 0,
+                removed: 0,
+                lines: Vec::new(),
+            });
+            sec.lines.push(UnifiedDiffLine {
+                kind: UnifiedDiffLineKind::HunkHeader,
+                old_line: None,
+                new_line: None,
+                text: raw.to_owned(),
+            });
+            continue;
+        }
+
+        let sec = current.get_or_insert_with(|| DiffFileSection {
+            path: String::new(),
+            added: 0,
+            removed: 0,
+            lines: Vec::new(),
+        });
+
+        if let Some(rest) = raw.strip_prefix('+') {
+            let line_no = if new_line > 0 { Some(new_line) } else { None };
+            new_line = new_line.saturating_add(1);
+            sec.added += 1;
+            sec.lines.push(UnifiedDiffLine {
+                kind: UnifiedDiffLineKind::Added,
+                old_line: None,
+                new_line: line_no,
+                text: rest.to_owned(),
+            });
+        } else if let Some(rest) = raw.strip_prefix('-') {
+            let line_no = if old_line > 0 { Some(old_line) } else { None };
+            old_line = old_line.saturating_add(1);
+            sec.removed += 1;
+            sec.lines.push(UnifiedDiffLine {
+                kind: UnifiedDiffLineKind::Removed,
+                old_line: line_no,
+                new_line: None,
+                text: rest.to_owned(),
+            });
+        } else if let Some(rest) = raw.strip_prefix(' ') {
+            let o = if old_line > 0 { Some(old_line) } else { None };
+            let n = if new_line > 0 { Some(new_line) } else { None };
+            old_line = old_line.saturating_add(1);
+            new_line = new_line.saturating_add(1);
+            sec.lines.push(UnifiedDiffLine {
+                kind: UnifiedDiffLineKind::Context,
+                old_line: o,
+                new_line: n,
+                text: rest.to_owned(),
+            });
+        } else if !raw.is_empty() {
+            sec.lines.push(UnifiedDiffLine {
+                kind: UnifiedDiffLineKind::Meta,
+                old_line: None,
+                new_line: None,
+                text: raw.to_owned(),
+            });
+        }
+    }
+
+    if let Some(sec) = current {
+        sections.push(sec);
+    }
+    sections
+}
+
+fn parse_hunk_starts(header: &str) -> Option<(usize, usize)> {
+    // Format: `@@ -12,7 +15,9 @@ optional context`
+    let inner = header.strip_prefix("@@ ")?;
+    let end = inner.find(" @@")?;
+    let ranges = &inner[..end];
+    let mut parts = ranges.split_whitespace();
+    let old_part = parts.next()?.strip_prefix('-')?;
+    let new_part = parts.next()?.strip_prefix('+')?;
+    let old_start = old_part
+        .split(',')
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1);
+    let new_start = new_part
+        .split(',')
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1);
+    Some((old_start, new_start))
 }
 
 fn unquote_git_path(raw: &str) -> String {
@@ -400,10 +721,26 @@ pub fn parse_git_status_output(output: &str) -> Option<GitStatus> {
     if branch.is_empty() {
         return None;
     }
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
+    if let (Some(open), Some(close)) = (rest.rfind('['), rest.rfind(']'))
+        && open < close
+    {
+        for part in rest[open + 1..close].split(',') {
+            let trimmed = part.trim();
+            if let Some(n) = trimmed.strip_prefix("ahead ") {
+                ahead = n.trim().parse().unwrap_or(0);
+            } else if let Some(n) = trimmed.strip_prefix("behind ") {
+                behind = n.trim().parse().unwrap_or(0);
+            }
+        }
+    }
     let dirty_count = lines.filter(|line| !line.trim().is_empty()).count();
     Some(GitStatus {
         branch,
         dirty_count,
+        ahead,
+        behind,
     })
 }
 
@@ -830,6 +1167,113 @@ pub fn extract_follow_up_suggestion(
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkdownSegment {
+    Text(String),
+    CodeBlock {
+        language: Option<String>,
+        code: String,
+    },
+}
+
+fn parse_fence_open(line: &str) -> Option<(char, usize, Option<String>)> {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return None;
+    }
+    let rest = &line[leading_spaces..];
+    let fence_char = rest.chars().next()?;
+    if fence_char != '`' && fence_char != '~' {
+        return None;
+    }
+    let fence_len = rest.chars().take_while(|&c| c == fence_char).count();
+    if fence_len < 3 {
+        return None;
+    }
+    let info = &rest[fence_len..];
+    if fence_char == '`' && info.contains('`') {
+        return None;
+    }
+    let lang = info
+        .split_whitespace()
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((fence_char, fence_len, lang))
+}
+
+fn is_fence_close(line: &str, fence_char: char, min_len: usize) -> bool {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return false;
+    }
+    let rest = &line[leading_spaces..];
+    let fence_len = rest.chars().take_while(|&c| c == fence_char).count();
+    fence_len >= min_len && rest[fence_len..].trim().is_empty()
+}
+
+pub fn split_markdown_code_blocks(input: &str) -> Vec<MarkdownSegment> {
+    let mut segments = Vec::new();
+    let mut text_lines: Vec<&str> = Vec::new();
+    let mut active_fence: Option<(char, usize, Option<String>, Vec<&str>)> = None;
+
+    for raw_line in input.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((f_char, f_len, lang, mut code_lines)) = active_fence.take() {
+            if is_fence_close(line, f_char, f_len) {
+                segments.push(MarkdownSegment::CodeBlock {
+                    language: lang,
+                    code: code_lines.join("\n"),
+                });
+            } else {
+                code_lines.push(line);
+                active_fence = Some((f_char, f_len, lang, code_lines));
+            }
+        } else if let Some((f_char, f_len, lang)) = parse_fence_open(line) {
+            let text = text_lines.join("\n");
+            if !text.trim().is_empty() {
+                segments.push(MarkdownSegment::Text(text.trim_matches('\n').to_owned()));
+            }
+            text_lines.clear();
+            active_fence = Some((f_char, f_len, lang, Vec::new()));
+        } else {
+            text_lines.push(line);
+        }
+    }
+
+    if let Some((_, _, lang, code_lines)) = active_fence {
+        segments.push(MarkdownSegment::CodeBlock {
+            language: lang,
+            code: code_lines.join("\n"),
+        });
+    } else if !text_lines.is_empty() {
+        let text = text_lines.join("\n");
+        if segments.is_empty() {
+            segments.push(MarkdownSegment::Text(text));
+        } else if !text.trim().is_empty() {
+            segments.push(MarkdownSegment::Text(text.trim_matches('\n').to_owned()));
+        }
+    }
+
+    segments
+}
+
+pub fn wrap_markdown_code_fence(language: Option<&str>, code: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for ch in code.chars() {
+        if ch == '`' {
+            cur_run += 1;
+            max_run = max_run.max(cur_run);
+        } else {
+            cur_run = 0;
+        }
+    }
+    let fence = "`".repeat((max_run + 1).max(3));
+    let lang = language.unwrap_or("");
+    format!("{fence}{lang}\n{code}\n{fence}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,16 +1345,57 @@ mod tests {
 
     #[test]
     fn parses_git_status_branch_and_dirty_count() {
-        let parsed = parse_git_status_output("## main...origin/main\n M src/main.rs\n?? new.rs\n")
-            .expect("parsed");
+        let parsed = parse_git_status_output(
+            "## main...origin/main [ahead 2, behind 1]\n M src/main.rs\n?? new.rs\n",
+        )
+        .expect("parsed");
         assert_eq!(parsed.branch, "main");
         assert_eq!(parsed.dirty_count, 2);
-        let files = parse_git_changed_files("## main...origin/main\n M src/main.rs\n?? new.rs\n");
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].status, "M");
-        assert_eq!(files[0].path, "src/main.rs");
+        assert_eq!(parsed.ahead, 2);
+        assert_eq!(parsed.behind, 1);
+        let files = parse_git_changed_files(
+            "## main...origin/main\nM  staged.rs\n M src/main.rs\nMM both.rs\n?? new.rs\n",
+        );
+        assert_eq!(files.len(), 4);
+        assert!(files[0].is_staged() && !files[0].is_unstaged());
+        assert!(!files[1].is_staged() && files[1].is_unstaged());
+        assert!(files[2].is_staged() && files[2].is_unstaged());
+        assert!(files[3].is_untracked() && !files[3].is_staged() && files[3].is_unstaged());
+        assert_eq!(files[1].status, "M");
+        assert_eq!(files[1].path, "src/main.rs");
         assert_eq!(extract_slash_command("/rev"), Some("rev".into()));
         assert_eq!(extract_slash_command("/review now"), None);
+    }
+
+    #[test]
+    fn parses_numstat_log_and_unified_diff() {
+        let stats = parse_git_numstat("12\t3\tsrc/main.rs\n-\t-\tlogo.png\n5\t0\tsrc/{old.rs => new.rs}\n");
+        assert_eq!(stats.get("src/main.rs"), Some(&(12, 3)));
+        assert_eq!(stats.get("logo.png"), Some(&(0, 0)));
+        assert_eq!(stats.get("src/new.rs"), Some(&(5, 0)));
+
+        let commits = parse_git_log_output(
+            "abc1234\x1fabc1234567890\x1fAlice\x1f2 hours ago\x1ffix: git panel\n",
+        );
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].hash, "abc1234");
+        assert_eq!(commits[0].author, "Alice");
+        assert_eq!(commits[0].subject, "fix: git panel");
+
+        let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,3 @@ fn foo() {\n line1\n-old\n+new\n";
+        let sections = parse_unified_diff(diff);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].path, "src/a.rs");
+        assert_eq!(sections[0].added, 1);
+        assert_eq!(sections[0].removed, 1);
+        assert_eq!(sections[0].lines.len(), 4);
+        assert_eq!(sections[0].lines[0].kind, UnifiedDiffLineKind::HunkHeader);
+        assert_eq!(sections[0].lines[1].old_line, Some(10));
+        assert_eq!(sections[0].lines[1].new_line, Some(10));
+        assert_eq!(sections[0].lines[2].kind, UnifiedDiffLineKind::Removed);
+        assert_eq!(sections[0].lines[2].old_line, Some(11));
+        assert_eq!(sections[0].lines[3].kind, UnifiedDiffLineKind::Added);
+        assert_eq!(sections[0].lines[3].new_line, Some(11));
     }
 
     #[test]
@@ -989,5 +1474,45 @@ mod tests {
             extract_follow_up_suggestion("Ошибка сборки.", true, false).as_deref(),
             Some("Исправь ошибку и повтори проверку")
         );
+    }
+
+    #[test]
+    fn splits_markdown_fenced_code_blocks() {
+        let md = "Введение:\n\n```bash\ncargo test\necho done\n```\n\nИ ещё:\n````markdown\n```rust\nfn main() {}\n```\n````\n";
+        let segs = split_markdown_code_blocks(md);
+        assert_eq!(
+            segs,
+            vec![
+                MarkdownSegment::Text("Введение:".to_owned()),
+                MarkdownSegment::CodeBlock {
+                    language: Some("bash".to_owned()),
+                    code: "cargo test\necho done".to_owned(),
+                },
+                MarkdownSegment::Text("И ещё:".to_owned()),
+                MarkdownSegment::CodeBlock {
+                    language: Some("markdown".to_owned()),
+                    code: "```rust\nfn main() {}\n```".to_owned(),
+                },
+            ]
+        );
+
+        let streaming = "```python\nprint(1)";
+        assert_eq!(
+            split_markdown_code_blocks(streaming),
+            vec![MarkdownSegment::CodeBlock {
+                language: Some("python".to_owned()),
+                code: "print(1)".to_owned(),
+            }]
+        );
+
+        let inline = "Используй ```inline``` в тексте";
+        assert_eq!(
+            split_markdown_code_blocks(inline),
+            vec![MarkdownSegment::Text(inline.to_owned())]
+        );
+
+        let wrapped = wrap_markdown_code_fence(Some("md"), "```rust\nfn a() {}\n```");
+        assert!(wrapped.starts_with("````md\n"));
+        assert!(wrapped.ends_with("\n````"));
     }
 }

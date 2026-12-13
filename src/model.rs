@@ -286,14 +286,8 @@ impl Workspace {
             .find(|c| c.id == submission.chat_id)
             .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
         if chat.title == "Новый чат" && chat.title_is_custom != Some(true) {
-            chat.title = submission
-                .text
-                .lines()
-                .next()
-                .unwrap_or("Чат")
-                .chars()
-                .take(70)
-                .collect();
+            let first_line = submission.text.lines().next().unwrap_or("Чат").trim();
+            chat.title = truncate_auto_title(first_line, 160);
         }
         if chat.draft.trim() == submission.text {
             chat.draft.clear();
@@ -910,9 +904,47 @@ pub fn valid_name(name: &str) -> Result<String> {
     Ok(name.into())
 }
 
+pub fn truncate_auto_title(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "Чат".to_owned();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let limit = max_chars.saturating_sub(1);
+    let prefix: String = trimmed.chars().take(limit).collect();
+    let cut = prefix
+        .rfind(char::is_whitespace)
+        .map(|idx| prefix[..idx].trim_end())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| prefix.trim_end());
+    format!("{cut}…")
+}
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn auto_title_keeps_long_sentences_up_to_160_chars() {
+        let prompt = "Когда форма внутри чата слишком длинная, не работает кнопка скрыть JSON и прокрутки вниз тоже нет";
+        assert_eq!(truncate_auto_title(prompt, 160), prompt);
+    }
+
+    #[test]
+    fn auto_title_truncates_on_word_boundary_with_ellipsis() {
+        let prompt = "один два три четыре пять шесть семь восемь девять десять";
+        let result = truncate_auto_title(prompt, 25);
+        assert!(result.chars().count() <= 25);
+        assert!(result.ends_with('…'));
+        assert_eq!(result, "один два три четыре…");
+    }
 }

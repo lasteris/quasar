@@ -326,7 +326,8 @@ impl Shell {
 
         pane = pane.child(
             div()
-                .h(px(83.))
+                .min_h(px(83.))
+                .py_3()
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(rgb(colors.border))
@@ -340,10 +341,12 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap_1()
+                        .flex_1()
                         .min_w_0()
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .min_w_0()
@@ -351,7 +354,7 @@ impl Shell {
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_size(px(17.))
-                                        .text_ellipsis()
+                                        .min_w_0()
                                         .child(chat.title.clone()),
                                 )
                                 .when_some(git_status, |row, git| {
@@ -499,8 +502,19 @@ impl Shell {
             cx,
         ));
 
-        for card in self.render_permissions(&id, colors, cx) {
-            pane = pane.child(card);
+        let permission_cards = self.render_permissions(&id, colors, cx);
+        if !permission_cards.is_empty() {
+            let mut perms = div()
+                .id("chat-permissions-scroll")
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .flex_shrink_0()
+                .flex()
+                .flex_col();
+            for card in permission_cards {
+                perms = perms.child(card);
+            }
+            pane = pane.child(perms);
         }
 
         if busy {

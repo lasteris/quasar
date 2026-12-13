@@ -181,3 +181,25 @@ fn catalog_appends_openai_models_without_duplicates() {
     assert!(is_openai_model("gpt-5.4-mini"));
     assert!(!is_openai_model("glm-5.4"));
 }
+
+#[test]
+fn catalog_appends_deepseek_models_without_duplicates() {
+    use quasar::cli::protocol::{Catalog, is_deepseek_model};
+
+    let mut catalog = Catalog::parse("gemini-3-flash\tGemini 3 Flash\n").unwrap();
+    catalog.append_deepseek();
+    catalog.append_deepseek();
+    assert!(catalog.0.iter().any(|m| m.slug == "deepseek-v4-pro"));
+    assert!(catalog.0.iter().any(|m| m.slug == "deepseek-flash"));
+    assert_eq!(
+        catalog
+            .0
+            .iter()
+            .filter(|m| m.slug == "deepseek-v4-pro")
+            .count(),
+        1
+    );
+    assert!(is_deepseek_model("deepseek-v4-pro"));
+    assert!(is_deepseek_model("deepseek-flash"));
+    assert!(!is_deepseek_model("gpt-6-astra"));
+}

@@ -450,6 +450,27 @@ impl Shell {
                 _ => {}
             }
         }
+        // Keyboard navigation in Git panel (Up/Down switches files or commits)
+        if self.git_panel.open
+            && !self.palette_open
+            && !self.settings_panel.open
+            && !self.context_metrics_open
+            && self.editor.is_none()
+            && !ctrl
+            && !event.keystroke.modifiers.alt
+        {
+            match key {
+                "down" => {
+                    self.step_git_panel_selection(true, cx);
+                    return;
+                }
+                "up" => {
+                    self.step_git_panel_selection(false, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Keyboard navigation for composer @file mentions and /slash templates
         if !self.palette_open
             && !self.settings_panel.open
@@ -466,7 +487,11 @@ impl Shell {
                 self.settings_panel.open = false;
                 cx.notify();
             } else if self.git_panel.open {
-                self.git_panel.open = false;
+                if self.git_panel.confirm_discard.is_some() {
+                    self.git_panel.confirm_discard = None;
+                } else {
+                    self.git_panel.open = false;
+                }
                 cx.notify();
             } else if self.quota.open {
                 self.quota.open = false;

@@ -36,15 +36,15 @@ impl Catalog {
     pub fn deepseek_models() -> Vec<Model> {
         vec![
             Model {
-                slug: "deepseek-chat".into(),
-                family: "deepseek-chat".into(),
-                label: "DeepSeek V3 (Chat)".into(),
+                slug: "deepseek-v4-pro".into(),
+                family: "deepseek-v4-pro".into(),
+                label: "DeepSeek V4 Pro".into(),
                 effort: "default".into(),
             },
             Model {
-                slug: "deepseek-reasoner".into(),
-                family: "deepseek-reasoner".into(),
-                label: "DeepSeek R1 (Reasoner)".into(),
+                slug: "deepseek-flash".into(),
+                family: "deepseek-flash".into(),
+                label: "DeepSeek V4.1 Flash".into(),
                 effort: "default".into(),
             },
         ]

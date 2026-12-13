@@ -1,5 +1,4 @@
 use crate::ui::*;
-use gpui_kit::base::TextView;
 use quasar::format::{
     ChatDisplayItem, format_permission_input, group_chat_messages, split_tool_message,
 };
@@ -49,6 +48,12 @@ impl Shell {
         let scale = self.workspace.settings.clamped_font_scale();
         let split_width = self.workspace.clamped_split_width();
         let focus_id = split_id.clone();
+        let copied_id = self
+            .copied_message
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .map(|(id, _)| id.clone());
+        let owner = cx.entity().downgrade();
 
         let mut list = div()
             .id("split-messages")
@@ -120,15 +125,15 @@ impl Shell {
                                         .mb_1()
                                         .child(if user { "Вы" } else { "Antigravity" }),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(14. * scale))
-                                        .line_height(relative(1.5))
-                                        .child(TextView::markdown(
-                                            SharedString::from(format!("split-body-{}", msg.id)),
-                                            msg.text,
-                                        )),
-                                ),
+                                .child(super::messages::render_markdown_with_code_copy(
+                                    &format!("split-body-{}", msg.id),
+                                    &msg.text,
+                                    colors,
+                                    copied_id.as_deref(),
+                                    owner.clone(),
+                                    px(14. * scale),
+                                    1.5,
+                                )),
                         );
                     }
                 }

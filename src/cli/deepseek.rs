@@ -33,7 +33,7 @@ pub(super) fn turn(
         &config.deepseek_api_key,
         &config.deepseek_base_url,
         "https://api.deepseek.com",
-        "deepseek-chat",
+        "deepseek-v4-pro",
         config,
         history,
         session_allowed_tools,

@@ -3,8 +3,8 @@ use crate::ui::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TextView;
 use quasar::format::{
-    ChatDisplayItem, DiffLineKind, ToolCategory, format_duration_short, format_timestamp,
-    parse_tool_message,
+    ChatDisplayItem, DiffLineKind, MarkdownSegment, ToolCategory, format_duration_short,
+    format_timestamp, parse_tool_message, split_markdown_code_blocks, wrap_markdown_code_fence,
 };
 
 impl Shell {
@@ -914,15 +914,15 @@ impl Shell {
                                 } else {
                                     text
                                 };
-                                msg_card = msg_card.child(
-                                    div()
-                                        .text_size(px(16. * scale))
-                                        .line_height(relative(1.55))
-                                        .child(TextView::markdown(
-                                            SharedString::from(format!("body-{}", message.id)),
-                                            display_text,
-                                        )),
-                                );
+                                msg_card = msg_card.child(render_markdown_with_code_copy(
+                                    &format!("body-{}", message.id),
+                                    &display_text,
+                                    colors,
+                                    copied_id.as_deref(),
+                                    owner.clone(),
+                                    px(16. * scale),
+                                    1.55,
+                                ));
                             }
                         }
                         if let Some(summary) = turn_summary {
@@ -983,6 +983,123 @@ impl Shell {
         .with_jump_button_label("К последнему сообщению")
         .into_any_element()
     }
+}
+
+pub(super) fn render_markdown_with_code_copy(
+    id_prefix: &str,
+    text: &str,
+    colors: Palette,
+    copied_id: Option<&str>,
+    owner: WeakEntity<Shell>,
+    font_size: Pixels,
+    line_height_rel: f32,
+) -> AnyElement {
+    let segments = split_markdown_code_blocks(text);
+    if segments.len() <= 1
+        && matches!(segments.first(), None | Some(MarkdownSegment::Text(_)))
+    {
+        return div()
+            .text_size(font_size)
+            .line_height(relative(line_height_rel))
+            .child(TextView::markdown(
+                SharedString::from(id_prefix.to_owned()),
+                text.to_owned(),
+            ))
+            .into_any_element();
+    }
+
+    let mut col = div().flex().flex_col().gap_2();
+    for (seg_idx, segment) in segments.into_iter().enumerate() {
+        match segment {
+            MarkdownSegment::Text(md) => {
+                col = col.child(
+                    div()
+                        .text_size(font_size)
+                        .line_height(relative(line_height_rel))
+                        .child(TextView::markdown(
+                            SharedString::from(format!("{id_prefix}-txt-{seg_idx}")),
+                            md,
+                        )),
+                );
+            }
+            MarkdownSegment::CodeBlock { language, code } => {
+                let copy_key = format!("{id_prefix}-code-{seg_idx}");
+                let is_copied = copied_id == Some(copy_key.as_str());
+                let lang_label = language
+                    .as_deref()
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or("код")
+                    .to_owned();
+                let fenced = wrap_markdown_code_fence(language.as_deref(), &code);
+                let code_for_copy = code;
+                let copy_key_for_click = copy_key.clone();
+                let copy_owner = owner.clone();
+
+                col = col.child(
+                    div()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(colors.border))
+                        .bg(rgb(colors.card))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .bg(rgb(colors.panel))
+                                .border_b_1()
+                                .border_color(rgb(colors.border))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(colors.muted))
+                                        .child(lang_label),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("copy-{copy_key}")))
+                                        .icon(IconName::Copy)
+                                        .label(if is_copied {
+                                            "Скопировано ✓"
+                                        } else {
+                                            "Копировать"
+                                        })
+                                        .ghost()
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                code_for_copy.clone(),
+                                            ));
+                                            let _ = copy_owner.update(cx, |this, cx| {
+                                                this.copied_message = Some((
+                                                    copy_key_for_click.clone(),
+                                                    Instant::now(),
+                                                ));
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_size(font_size)
+                                .line_height(relative(line_height_rel))
+                                .child(TextView::markdown(
+                                    SharedString::from(format!("{copy_key}-md")),
+                                    fenced,
+                                )),
+                        ),
+                );
+            }
+        }
+    }
+    col.into_any_element()
 }
 
 fn extract_user_message_images(

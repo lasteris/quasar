@@ -591,7 +591,7 @@ impl Shell {
                     .child(Self::render_provider_card(
                         colors,
                         "DeepSeek",
-                        "deepseek-chat (V3), deepseek-reasoner (R1)",
+                        "deepseek-v4-pro, deepseek-flash",
                         ds_connected,
                         &self.settings_panel.deepseek_key,
                         &self.settings_panel.deepseek_url,

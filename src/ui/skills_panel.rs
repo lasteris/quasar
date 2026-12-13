@@ -38,6 +38,8 @@ pub(super) struct SkillsPanel {
     pub creating: bool,
     pub new_name_input: Entity<InputState>,
     pub error: Option<String>,
+    pub list_scroll_handle: ScrollHandle,
+    pub body_scroll_handle: ScrollHandle,
 }
 
 impl SkillsPanel {
@@ -51,7 +53,42 @@ impl SkillsPanel {
             new_name_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("slug (напр. my-skill)")),
             error: None,
+            list_scroll_handle: ScrollHandle::new(),
+            body_scroll_handle: ScrollHandle::new(),
         }
+    }
+}
+
+fn render_vertical_scrollbar(handle: &ScrollHandle, colors: Palette) -> Option<Div> {
+    let scroll_max = handle.max_offset();
+    let scroll_view = handle.bounds().size;
+    let scroll_off = handle.offset();
+    if scroll_max.y > px(1.0) && scroll_view.height > px(1.0) {
+        let max_y = f32::from(scroll_max.y);
+        let view_h = f32::from(scroll_view.height);
+        let track_h = (view_h - 16.0).max(24.0);
+        let thumb_h = ((view_h / (view_h + max_y)) * track_h).clamp(28.0, track_h);
+        let progress = (-f32::from(scroll_off.y) / max_y).clamp(0.0, 1.0);
+        let thumb_top = progress * (track_h - thumb_h);
+        Some(
+            div()
+                .absolute()
+                .top_2()
+                .bottom_2()
+                .right_1()
+                .w(px(5.))
+                .rounded_full()
+                .child(
+                    div()
+                        .mt(px(thumb_top))
+                        .w(px(5.))
+                        .h(px(thumb_h))
+                        .rounded_full()
+                        .bg(rgb(colors.border)),
+                ),
+        )
+    } else {
+        None
     }
 }
 
@@ -316,9 +353,13 @@ impl Shell {
 
         let mut list = div()
             .id("skills-list-scroll")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.skills_panel.list_scroll_handle)
+            .on_scroll(cx.listener(|_, _, _, cx| {
+                cx.notify();
+            }))
+            .pr_2()
             .flex()
             .flex_col()
             .gap_1();
@@ -356,6 +397,9 @@ impl Shell {
                         .hover(|s| s.bg(rgb(colors.card)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.skills_panel.selected = Some(path.clone());
+                            this.skills_panel
+                                .body_scroll_handle
+                                .set_offset(point(px(0.), px(0.)));
                             cx.notify();
                         }))
                         .child(
@@ -398,8 +442,11 @@ impl Shell {
             }
         }
 
+        let list_scrollbar =
+            render_vertical_scrollbar(&self.skills_panel.list_scroll_handle, colors);
         let left_column = div()
             .w(px(280.))
+            .min_h_0()
             .flex_shrink_0()
             .border_r_1()
             .border_color(rgb(colors.border))
@@ -408,7 +455,15 @@ impl Shell {
             .flex_col()
             .gap_2()
             .child(Input::new(&self.skills_panel.search_input))
-            .child(list);
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(list)
+                    .children(list_scrollbar),
+            );
 
         let right_column = if let Some(skill) = selected_entry {
             let use_name = skill.name.clone();
@@ -545,17 +600,32 @@ impl Shell {
                     }
                     col.child(chips)
                 })
-                .child(
+                .child({
+                    let body_scrollbar =
+                        render_vertical_scrollbar(&self.skills_panel.body_scroll_handle, colors);
                     div()
-                        .id("skill-body-scroll")
+                        .relative()
                         .flex_1()
                         .min_w_0()
-                        .overflow_y_scroll()
-                        .p_3()
+                        .min_h_0()
+                        .overflow_hidden()
                         .rounded_lg()
                         .bg(rgb(colors.card))
-                        .child(TextView::markdown("skill-markdown-preview", body_md)),
-                )
+                        .child(
+                            div()
+                                .id("skill-body-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.skills_panel.body_scroll_handle)
+                                .on_scroll(cx.listener(|_, _, _, cx| {
+                                    cx.notify();
+                                }))
+                                .p_3()
+                                .pr_5()
+                                .child(TextView::markdown("skill-markdown-preview", body_md)),
+                        )
+                        .children(body_scrollbar)
+                })
                 .into_any_element()
         } else {
             div()
@@ -600,6 +670,7 @@ impl Shell {
 
         div()
             .id("skills-panel-backdrop")
+            .occlude()
             .absolute()
             .inset_0()
             .bg(rgba(0x00000088))
@@ -607,6 +678,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .p_6()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.skills_panel.open = false;
                 cx.notify();
@@ -614,10 +686,12 @@ impl Shell {
             .child(
                 div()
                     .id("skills-panel-dialog")
+                    .occlude()
                     .w(px(960.))
                     .h(px(620.))
                     .max_w_full()
                     .max_h_full()
+                    .overflow_hidden()
                     .p_5()
                     .rounded_xl()
                     .bg(rgb(colors.panel))

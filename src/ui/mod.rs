@@ -178,6 +178,22 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        let git_panel = GitDiffPanel::new(window, cx);
+        cx.subscribe(&git_panel.filter_input, |_, _, _: &InputEvent, cx| {
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(
+            &git_panel.commit_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => {
+                    this.commit_git_changes(window, cx);
+                }
+                _ => cx.notify(),
+            },
+        )
+        .detach();
         cx.subscribe(&palette_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.palette_selected = 0;
@@ -290,7 +306,7 @@ impl Shell {
             git_status_cache: HashMap::new(),
             git_status_rx: None,
             window_active: true,
-            git_panel: GitDiffPanel::default(),
+            git_panel,
             skills_panel: SkillsPanel::new(window, cx),
             settings_panel,
             recent_chats: Vec::new(),
