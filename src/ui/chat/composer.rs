@@ -190,37 +190,49 @@ impl Shell {
         };
 
         if !queued_prompts.is_empty() {
-            let mut queue_box = div()
-                .p_2()
-                .rounded_lg()
-                .bg(rgb(colors.panel))
-                .border_1()
-                .border_color(rgb(colors.border))
+            let mut queue_items = div()
+                .id("composer-queue-list")
+                .max_h(px(140.))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(colors.muted))
-                        .child(format!("В очереди ({}):", queued_prompts.len())),
-                );
+                .gap_1();
             for (idx, item) in queued_prompts.iter().enumerate() {
                 let q_chat = id.clone();
-                queue_box = queue_box.child(
+                let (preview, extra_lines) = queued_prompt_preview(item, 140);
+                queue_items = queue_items.child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap_2()
+                        .min_w_0()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
-                                .text_ellipsis()
-                                .child(item.clone()),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(preview),
+                                )
+                                .when_some(extra_lines, |row, line_count| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(rgb(colors.muted))
+                                            .child(format_line_count(line_count)),
+                                    )
+                                }),
                         )
                         .child(
                             Button::new(SharedString::from(format!("remove-queue-{idx}")))
@@ -236,6 +248,23 @@ impl Shell {
                         ),
                 );
             }
+            let queue_box = div()
+                .p_2()
+                .rounded_lg()
+                .bg(rgb(colors.panel))
+                .border_1()
+                .border_color(rgb(colors.border))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(colors.muted))
+                        .child(format!("В очереди ({}):", queued_prompts.len())),
+                )
+                .child(queue_items);
             footer = footer.child(queue_box);
         }
 
@@ -1121,4 +1150,81 @@ fn save_pasted_image(chat_id: &str, image: &gpui_kit::Image) -> Option<PathBuf> 
     let path = dir.join(format!("pasted-{stamp}-{}.{ext}", image.id));
     std::fs::write(&path, &image.bytes).ok()?;
     Some(path)
+}
+
+fn queued_prompt_preview(text: &str, max_chars: usize) -> (String, Option<usize>) {
+    let line_count = text.lines().count();
+    let mut compact = String::new();
+    let mut prev_ws = false;
+    let mut chars_written = 0usize;
+    let mut truncated = false;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && !compact.is_empty() {
+                if chars_written >= max_chars {
+                    truncated = true;
+                    break;
+                }
+                compact.push(' ');
+                chars_written += 1;
+                prev_ws = true;
+            }
+        } else {
+            if chars_written >= max_chars {
+                truncated = true;
+                break;
+            }
+            compact.push(ch);
+            chars_written += 1;
+            prev_ws = false;
+        }
+    }
+    let compact = compact.trim_end().to_owned();
+    let preview = if truncated {
+        format!("{compact}…")
+    } else {
+        compact
+    };
+    let multi_line = (line_count > 1).then_some(line_count);
+    (preview, multi_line)
+}
+
+fn format_line_count(count: usize) -> String {
+    let mod100 = count % 100;
+    let word = match count % 10 {
+        1 if mod100 != 11 => "строка",
+        2..=4 if !(12..=14).contains(&mod100) => "строки",
+        _ => "строк",
+    };
+    format!("{count} {word}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_line_count, queued_prompt_preview};
+
+    #[test]
+    fn queued_prompt_preview_collapses_multiline_json_and_truncates() {
+        let input = "пример тела\n\n{\n  \"a\": 1,\n  \"b\": 2\n}";
+        let (preview, lines) = queued_prompt_preview(input, 20);
+        assert!(!preview.contains('\n'));
+        assert!(preview.ends_with('…'));
+        assert_eq!(lines, Some(6));
+    }
+
+    #[test]
+    fn queued_prompt_preview_keeps_short_single_line() {
+        let (preview, lines) = queued_prompt_preview("  короткий   запрос  ", 140);
+        assert_eq!(preview, "короткий запрос");
+        assert_eq!(lines, None);
+    }
+
+    #[test]
+    fn format_line_count_uses_russian_plurals() {
+        assert_eq!(format_line_count(2), "2 строки");
+        assert_eq!(format_line_count(5), "5 строк");
+        assert_eq!(format_line_count(11), "11 строк");
+        assert_eq!(format_line_count(21), "21 строка");
+        assert_eq!(format_line_count(42), "42 строки");
+    }
 }

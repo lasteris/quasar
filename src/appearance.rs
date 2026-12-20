@@ -30,26 +30,26 @@ pub struct Palette {
 }
 
 const GRAPHITE: Palette = Palette {
-    bg: 0x212121,
-    panel: 0x181818,
-    card: 0x2b2b2b,
-    border: 0x3b3b3b,
-    text: 0xf2f2f2,
-    muted: 0xaaaaaa,
-    accent: 0xe8e8e8,
-    on_accent: 0x1b1b1b,
-    selected: 0x303030,
-    error_bg: 0x48292d,
-    error_text: 0xff8a8a,
-    warning: 0xf5b942,
+    bg: 0x08090c,
+    panel: 0x040406,
+    card: 0x0e1015,
+    border: 0x1a1d26,
+    text: 0xe2e6ee,
+    muted: 0x768094,
+    accent: 0x7aa2f7,
+    on_accent: 0x040406,
+    selected: 0x161922,
+    error_bg: 0x200d11,
+    error_text: 0xf87171,
+    warning: 0xfbbf24,
     green: 0x4ade80,
-    green_bg: 0x1a3326,
+    green_bg: 0x0a1c13,
     cyan: 0x38bdf8,
-    cyan_bg: 0x182d38,
+    cyan_bg: 0x091924,
     blue: 0x60a5fa,
     purple: 0xc084fc,
-    purple_bg: 0x2c213a,
-    amber_bg: 0x362a18,
+    purple_bg: 0x160e21,
+    amber_bg: 0x1d1509,
     emerald: 0x34d399,
 };
 const PAPER: Palette = Palette {
@@ -135,8 +135,8 @@ pub fn apply(light: bool, cx: &mut App) {
         c.accent_foreground = rgb(p.text).into();
         c.primary = rgb(p.accent).into();
         c.primary_foreground = rgb(p.on_accent).into();
-        c.primary_hover = rgb(if light { 0x315442 } else { 0xffffff }).into();
-        c.primary_active = rgb(if light { 0x294735 } else { 0xd0d0d0 }).into();
+        c.primary_hover = rgb(if light { 0x315442 } else { 0x93b8ff }).into();
+        c.primary_active = rgb(if light { 0x294735 } else { 0x5b8ef0 }).into();
         c.ring = rgb(p.accent).into();
         c.button_primary = c.primary;
         c.button_primary_foreground = c.primary_foreground;
@@ -179,7 +179,7 @@ pub fn apply(light: bool, cx: &mut App) {
         c.link_hover = c.link;
         c.link_active = c.link;
         c.scrollbar = Hsla::transparent_black();
-        c.scrollbar_thumb = rgb(p.border).into();
-        c.scrollbar_thumb_hover = rgb(p.muted).into();
+        c.scrollbar_thumb = rgb(if light { p.border } else { 0x1e222d }).into();
+        c.scrollbar_thumb_hover = rgb(if light { p.muted } else { 0x363d4f }).into();
     });
 }

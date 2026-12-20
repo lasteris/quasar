@@ -84,6 +84,8 @@ pub struct Shell {
     editor: Option<Editor>,
     agents: AgentManager,
     scroller: Entity<MessageScrollerState>,
+    scroller_chat: Option<String>,
+    chat_scroll_positions: HashMap<String, ListOffset>,
     composer_needs_sync: bool,
     composer_needs_clear: bool,
     folder_rx: Option<(EntityId, mpsc::Receiver<Option<Vec<PathBuf>>>)>,
@@ -276,6 +278,8 @@ impl Shell {
             editor: None,
             agents: AgentManager::default(),
             scroller,
+            scroller_chat: None,
+            chat_scroll_positions: HashMap::new(),
             composer_needs_sync: false,
             composer_needs_clear: false,
             folder_rx: None,
@@ -427,6 +431,9 @@ impl Shell {
     }
 
     fn sync_scroller(&mut self, reset: bool, scroll_to_end: bool, cx: &mut Context<Self>) {
+        if scroll_to_end && let Some(id) = self.workspace.selected_chat.as_deref() {
+            self.chat_scroll_positions.remove(id);
+        }
         let count = self.selected_display_items().len();
         self.scroller.update(cx, |state, cx| {
             let old = state.item_count();
@@ -446,6 +453,19 @@ impl Shell {
         });
     }
 
+    fn save_current_scroll_position(&mut self, cx: &App) {
+        let Some(prev_id) = self.scroller_chat.as_deref() else {
+            return;
+        };
+        let scroller = self.scroller.read(cx);
+        if scroller.is_scrolled_up() {
+            self.chat_scroll_positions
+                .insert(prev_id.to_owned(), scroller.logical_scroll_top());
+        } else {
+            self.chat_scroll_positions.remove(prev_id);
+        }
+    }
+
     fn select_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.mru_cycle_index = 0;
         self.select_chat_inner(id, true, window, cx);
@@ -458,6 +478,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let same_chat = self.scroller_chat.as_deref() == Some(id);
+        if !same_chat {
+            self.save_current_scroll_position(cx);
+        }
         self.workspace.selected_chat = Some(id.into());
         if self.workspace.split_chat.as_deref() == Some(id) {
             self.workspace.split_chat = None;
@@ -482,7 +506,18 @@ impl Shell {
             state.set_value(draft, window, cx);
             state.focus(window, cx);
         });
-        self.sync_scroller(true, false, cx);
+        if !same_chat {
+            self.scroller_chat = Some(id.into());
+            self.sync_scroller(true, false, cx);
+            if let Some(saved) = self.chat_scroll_positions.get(id).copied() {
+                let restored = self
+                    .scroller
+                    .update(cx, |state, cx| state.scroll_to_offset(saved, cx));
+                if !restored {
+                    self.chat_scroll_positions.remove(id);
+                }
+            }
+        }
         self.dirty = true;
         (self.wakeup)();
         cx.notify();

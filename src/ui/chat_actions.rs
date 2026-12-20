@@ -48,6 +48,10 @@ impl Shell {
             return false;
         }
         self.agents.retire(id);
+        self.chat_scroll_positions.remove(id);
+        if self.scroller_chat.as_deref() == Some(id) {
+            self.scroller_chat = None;
+        }
         quasar::cli::hooks::cleanup_hook_dir(&hook_directory(id));
         self.invalidate_display_cache();
         if self
@@ -154,6 +158,7 @@ impl Shell {
             return;
         }
         self.agents.retire(chat_id);
+        self.chat_scroll_positions.remove(chat_id);
         self.invalidate_display_cache();
         self.sync_scroller(true, true, cx);
         self.submit_captured(
@@ -187,6 +192,7 @@ impl Shell {
             return;
         }
         self.agents.retire(chat_id);
+        self.chat_scroll_positions.remove(chat_id);
         self.invalidate_display_cache();
         if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.draft = text.to_owned();
@@ -332,6 +338,10 @@ impl Shell {
         };
         for cid in &removed_chats {
             self.agents.retire(cid);
+            self.chat_scroll_positions.remove(cid);
+            if self.scroller_chat.as_deref() == Some(cid.as_str()) {
+                self.scroller_chat = None;
+            }
             quasar::cli::hooks::cleanup_hook_dir(&hook_directory(cid));
             self.recent_chats.retain(|r| r != cid);
         }
