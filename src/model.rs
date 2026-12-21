@@ -863,7 +863,7 @@ impl Workspace {
     }
 }
 
-fn build_context_handoff(messages: &[Message]) -> Option<String> {
+pub(crate) fn build_context_handoff(messages: &[Message]) -> Option<String> {
     let relevant: Vec<&Message> = messages
         .iter()
         .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && !m.text.trim().is_empty())

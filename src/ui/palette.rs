@@ -17,6 +17,7 @@ enum PaletteAction {
     OpenSettings,
     OpenGitDiff,
     OpenSkills,
+    ImportCodex,
 }
 
 #[derive(Clone)]
@@ -125,6 +126,12 @@ impl Shell {
                 subtitle: "Запросить актуальный остаток через agy usage".into(),
                 badge: None,
                 action: PaletteAction::RefreshQuota,
+            },
+            PaletteEntry {
+                title: "Импортировать чаты из Codex…".into(),
+                subtitle: "Выбрать и перенести диалоги из локальной папки .codex".into(),
+                badge: None,
+                action: PaletteAction::ImportCodex,
             },
             PaletteEntry {
                 title: "Настройки Quasar".into(),
@@ -244,6 +251,7 @@ impl Shell {
             PaletteAction::RefreshQuota => self.refresh_quota(cx),
             PaletteAction::OpenSettings => self.open_settings(window, cx),
             PaletteAction::OpenSkills => self.open_skills_panel(window, cx),
+            PaletteAction::ImportCodex => self.open_codex_import(window, cx),
             PaletteAction::OpenGitDiff => {
                 if let Some(chat) = self
                     .workspace
@@ -425,6 +433,7 @@ impl Shell {
         if self.find_open
             && !self.palette_open
             && !self.settings_panel.open
+            && !self.codex_import_panel.open
             && !self.git_panel.open
             && !self.context_metrics_open
             && self.editor.is_none()
@@ -437,6 +446,7 @@ impl Shell {
         // and multi-agent attention jump (Alt+A)
         if !self.palette_open
             && !self.settings_panel.open
+            && !self.codex_import_panel.open
             && !self.git_panel.open
             && !self.context_metrics_open
             && self.editor.is_none()
@@ -454,6 +464,7 @@ impl Shell {
         if self.git_panel.open
             && !self.palette_open
             && !self.settings_panel.open
+            && !self.codex_import_panel.open
             && !self.context_metrics_open
             && self.editor.is_none()
             && !ctrl
@@ -474,6 +485,7 @@ impl Shell {
         // Keyboard navigation for composer @file mentions and /slash templates
         if !self.palette_open
             && !self.settings_panel.open
+            && !self.codex_import_panel.open
             && !self.git_panel.open
             && !self.context_metrics_open
             && self.editor.is_none()
@@ -483,7 +495,11 @@ impl Shell {
             return;
         }
         if key == "escape" {
-            if self.settings_panel.open {
+            if self.codex_import_panel.open {
+                if !self.codex_import_panel.importing {
+                    self.close_codex_import(window, cx);
+                }
+            } else if self.settings_panel.open {
                 self.settings_panel.open = false;
                 cx.notify();
             } else if self.git_panel.open {

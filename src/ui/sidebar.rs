@@ -707,6 +707,18 @@ impl Shell {
                                         this.edit(EditKind::Group(None), window, cx)
                                     })),
                             )
+                            .child(
+                                Button::new("import-codex")
+                                    .icon(IconName::FolderOpen)
+                                    .label("Импорт")
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Импортировать чаты из Codex")
+                                    .disabled(!self.loaded)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_codex_import(window, cx)
+                                    })),
+                            )
                             .when(archived_count > 0, |s| {
                                 s.child(
                                     Button::new("toggle-archived")

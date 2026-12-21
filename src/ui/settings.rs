@@ -752,6 +752,45 @@ impl Shell {
                             div()
                                 .flex()
                                 .flex_col()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Импорт чатов из Codex"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(colors.muted))
+                                        .child("Выбрать и перенести историю диалогов из ~/.codex в Quasar"),
+                                ),
+                        )
+                        .child(
+                            Button::new("import-codex-settings-btn")
+                                .icon(IconName::FolderOpen)
+                                .label("Выбрать чаты…")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_codex_import(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_4()
+                        .rounded_xl()
+                        .bg(rgb(colors.card))
+                        .border_1()
+                        .border_color(rgb(colors.border))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
                                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Резервная копия базы данных"))
                                 .child(
                                     div()

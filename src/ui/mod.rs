@@ -1,6 +1,7 @@
 mod agents;
 mod chat;
 mod chat_actions;
+mod codex_import;
 mod context_metrics;
 mod editor;
 mod git_panel;
@@ -12,6 +13,7 @@ mod skills_panel;
 mod workspace_tools;
 
 use agents::{AgentManager, PendingTurn, TurnSummary};
+use codex_import::CodexImportPanel;
 use git_panel::GitDiffPanel;
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
@@ -119,6 +121,7 @@ pub struct Shell {
     git_panel: GitDiffPanel,
     skills_panel: SkillsPanel,
     settings_panel: SettingsPanel,
+    codex_import_panel: CodexImportPanel,
     recent_chats: Vec<String>,
     mru_cycle_index: usize,
     mention_selected: usize,
@@ -184,6 +187,14 @@ impl Shell {
         cx.subscribe(&git_panel.filter_input, |_, _, _: &InputEvent, cx| {
             cx.notify();
         })
+        .detach();
+        let codex_import_panel = CodexImportPanel::new(window, cx);
+        cx.subscribe(
+            &codex_import_panel.filter_input,
+            |_, _, _: &InputEvent, cx| {
+                cx.notify();
+            },
+        )
         .detach();
         cx.subscribe_in(
             &git_panel.commit_input,
@@ -313,6 +324,7 @@ impl Shell {
             git_panel,
             skills_panel: SkillsPanel::new(window, cx),
             settings_panel,
+            codex_import_panel,
             recent_chats: Vec::new(),
             mru_cycle_index: 0,
             mention_selected: 0,
@@ -1267,6 +1279,9 @@ impl Shell {
             self.export_rx = None;
             changed = true;
         }
+        if self.poll_codex_import(window, cx) {
+            changed = true;
+        }
         if let Some((key, rx)) = &self.file_index_rx
             && let Ok(files) = rx.try_recv()
         {
@@ -1496,6 +1511,9 @@ impl Render for Shell {
             })
             .when(self.settings_panel.open, |view| {
                 view.child(self.render_settings(window, cx))
+            })
+            .when(self.codex_import_panel.open, |view| {
+                view.child(self.render_codex_import_dialog(window, cx))
             })
             .when(self.palette_open, |view| {
                 view.child(self.render_palette(window, cx))

@@ -30,27 +30,27 @@ pub struct Palette {
 }
 
 const GRAPHITE: Palette = Palette {
-    bg: 0x08090c,
-    panel: 0x040406,
-    card: 0x0e1015,
-    border: 0x1a1d26,
-    text: 0xe2e6ee,
-    muted: 0x768094,
-    accent: 0x7aa2f7,
-    on_accent: 0x040406,
-    selected: 0x161922,
-    error_bg: 0x200d11,
-    error_text: 0xf87171,
-    warning: 0xfbbf24,
-    green: 0x4ade80,
-    green_bg: 0x0a1c13,
-    cyan: 0x38bdf8,
-    cyan_bg: 0x091924,
-    blue: 0x60a5fa,
-    purple: 0xc084fc,
-    purple_bg: 0x160e21,
-    amber_bg: 0x1d1509,
-    emerald: 0x34d399,
+    bg: 0x101114,
+    panel: 0x0b0c0e,
+    card: 0x16181d,
+    border: 0x252830,
+    text: 0xbab6ad,
+    muted: 0x7a7770,
+    accent: 0x84a0c6,
+    on_accent: 0x0b0c0e,
+    selected: 0x1e2128,
+    error_bg: 0x241416,
+    error_text: 0xd47d7d,
+    warning: 0xcfa55a,
+    green: 0x76b58c,
+    green_bg: 0x112118,
+    cyan: 0x76aec4,
+    cyan_bg: 0x111f26,
+    blue: 0x84a0c6,
+    purple: 0xa88fd0,
+    purple_bg: 0x1b1524,
+    amber_bg: 0x221b10,
+    emerald: 0x6db096,
 };
 const PAPER: Palette = Palette {
     bg: 0xf6f3ed,
@@ -135,8 +135,8 @@ pub fn apply(light: bool, cx: &mut App) {
         c.accent_foreground = rgb(p.text).into();
         c.primary = rgb(p.accent).into();
         c.primary_foreground = rgb(p.on_accent).into();
-        c.primary_hover = rgb(if light { 0x315442 } else { 0x93b8ff }).into();
-        c.primary_active = rgb(if light { 0x294735 } else { 0x5b8ef0 }).into();
+        c.primary_hover = rgb(if light { 0x315442 } else { 0x9ab2d4 }).into();
+        c.primary_active = rgb(if light { 0x294735 } else { 0x6f8cb3 }).into();
         c.ring = rgb(p.accent).into();
         c.button_primary = c.primary;
         c.button_primary_foreground = c.primary_foreground;
@@ -179,7 +179,7 @@ pub fn apply(light: bool, cx: &mut App) {
         c.link_hover = c.link;
         c.link_active = c.link;
         c.scrollbar = Hsla::transparent_black();
-        c.scrollbar_thumb = rgb(if light { p.border } else { 0x1e222d }).into();
-        c.scrollbar_thumb_hover = rgb(if light { p.muted } else { 0x363d4f }).into();
+        c.scrollbar_thumb = rgb(if light { p.border } else { 0x2a2d36 }).into();
+        c.scrollbar_thumb_hover = rgb(if light { p.muted } else { 0x43464f }).into();
     });
 }
