@@ -121,29 +121,45 @@ impl Shell {
     ) -> AnyElement {
         let loading = self.quota.rx.is_some();
         let model = chat.and_then(|c| c.cli_model.as_deref());
-        let (label, tooltip, warn) = if let Some(snapshot) = &self.quota.snapshot {
+        let (bars, fallback_label, tooltip, warn) = if let Some(snapshot) = &self.quota.snapshot {
             let summary = snapshot.compact_summary(model);
             let warn = snapshot.lowest_fraction() < 0.15;
             let tip = if loading {
-                "Лимиты аккаунта agy (обновляется…) — нажмите для подробностей".into()
+                format!("{summary} (обновляется…) — нажмите для подробностей")
             } else {
-                "Лимиты аккаунта agy — нажмите для подробностей".into()
+                format!("{summary} — нажмите для подробностей")
             };
-            (summary, tip, warn)
+            let mut bars: Vec<f64> = Vec::new();
+            if let Some(group) = snapshot.group_for_model(model) {
+                for win in ["5h", "weekly"] {
+                    if let Some(b) = group.bucket(win) {
+                        bars.push(b.remaining_fraction.clamp(0.0, 1.0));
+                    }
+                }
+                if bars.is_empty() {
+                    for b in group.buckets.iter().take(2) {
+                        bars.push(b.remaining_fraction.clamp(0.0, 1.0));
+                    }
+                }
+            }
+            (bars, summary, tip, warn)
         } else if loading {
             (
-                "Лимиты…".into(),
+                Vec::new(),
+                "…".into(),
                 "Загружаем лимиты аккаунта из agy usage…".into(),
                 false,
             )
         } else if let Some(error) = &self.quota.error {
             (
-                "Лимиты · !".into(),
+                Vec::new(),
+                "!".into(),
                 format!("Не удалось загрузить лимиты: {error}"),
                 true,
             )
         } else {
             (
+                Vec::new(),
                 "Лимиты".into(),
                 "Показать лимиты аккаунта agy".into(),
                 false,
@@ -160,6 +176,49 @@ impl Shell {
             colors.error_text
         } else {
             colors.border_subtle
+        };
+        let content: AnyElement = if !bars.is_empty() {
+            let mut row = div().flex().items_center().gap_1p5();
+            for frac in bars {
+                let fill_color = if frac < 0.15 {
+                    colors.error_text
+                } else if frac < 0.40 {
+                    colors.warning
+                } else {
+                    colors.green
+                };
+                let fill_w = (frac as f32 * 26.0).clamp(2.0, 26.0);
+                row = row.child(
+                    div()
+                        .w(px(26.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(colors.border))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(fill_w))
+                                .rounded_full()
+                                .bg(rgb(fill_color)),
+                        ),
+                );
+            }
+            row.into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().size(px(6.)).rounded_full().bg(rgb(if warn {
+                    colors.error_text
+                } else if loading {
+                    colors.warning
+                } else {
+                    colors.green
+                })))
+                .child(fallback_label)
+                .into_any_element()
         };
         div()
             .id("quota-indicator")
@@ -199,14 +258,7 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            .child(div().size(px(6.)).rounded_full().bg(rgb(if warn {
-                colors.error_text
-            } else if loading {
-                colors.warning
-            } else {
-                colors.green
-            })))
-            .child(label)
+            .child(content)
             .into_any_element()
     }
 

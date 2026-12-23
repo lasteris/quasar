@@ -4,6 +4,7 @@ mod chat_actions;
 mod codex_import;
 mod context_metrics;
 mod editor;
+mod file_viewer;
 mod git_panel;
 mod palette;
 mod quota;
@@ -14,6 +15,7 @@ mod workspace_tools;
 
 use agents::{AgentManager, PendingTurn, TurnSummary};
 use codex_import::CodexImportPanel;
+use file_viewer::FileViewerState;
 use git_panel::GitDiffPanel;
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
@@ -100,6 +102,7 @@ pub struct Shell {
     expanded_tool_items: HashSet<String>,
     expanded_permissions: HashSet<String>,
     expanded_thinking: HashSet<String>,
+    collapsed_turns: HashSet<String>,
     live_tick_armed: bool,
     live_tick_frame: usize,
     copied_message: Option<(String, Instant)>,
@@ -113,7 +116,10 @@ pub struct Shell {
     projects_scroll: ScrollHandle,
     switcher_open: bool,
     switcher_selected: usize,
+    shortcuts_open: bool,
+    zen_mode: bool,
     composer_popup_open: bool,
+    file_viewer: FileViewerState,
     focus_handle: FocusHandle,
     palette_input: Entity<InputState>,
     palette_selected: usize,
@@ -124,6 +130,8 @@ pub struct Shell {
     file_index_rx: Option<(String, mpsc::Receiver<Vec<String>>)>,
     git_status_cache: HashMap<String, (Instant, Option<GitStatus>)>,
     git_status_rx: Option<(String, mpsc::Receiver<Option<GitStatus>>)>,
+    git_context_cache: HashMap<String, (Instant, workspace_tools::GitRepoContext)>,
+    git_context_rx: Option<(String, mpsc::Receiver<workspace_tools::GitRepoContext>)>,
     window_active: bool,
     git_panel: GitDiffPanel,
     skills_panel: SkillsPanel,
@@ -194,6 +202,17 @@ impl Shell {
         cx.subscribe(&git_panel.filter_input, |_, _, _: &InputEvent, cx| {
             cx.notify();
         })
+        .detach();
+        let file_viewer = FileViewerState::new(window, cx);
+        cx.subscribe(
+            &file_viewer.filter_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.file_viewer.selected = 0;
+                }
+                cx.notify();
+            },
+        )
         .detach();
         let codex_import_panel = CodexImportPanel::new(window, cx);
         cx.subscribe(
@@ -317,6 +336,7 @@ impl Shell {
             expanded_tool_items: HashSet::new(),
             expanded_permissions: HashSet::new(),
             expanded_thinking: HashSet::new(),
+            collapsed_turns: HashSet::new(),
             live_tick_armed: false,
             live_tick_frame: 0,
             copied_message: None,
@@ -330,7 +350,10 @@ impl Shell {
             projects_scroll: ScrollHandle::new(),
             switcher_open: false,
             switcher_selected: 0,
+            shortcuts_open: false,
+            zen_mode: false,
             composer_popup_open: false,
+            file_viewer,
             focus_handle: cx.focus_handle(),
             palette_input,
             palette_selected: 0,
@@ -341,6 +364,8 @@ impl Shell {
             file_index_rx: None,
             git_status_cache: HashMap::new(),
             git_status_rx: None,
+            git_context_cache: HashMap::new(),
+            git_context_rx: None,
             window_active: true,
             git_panel,
             skills_panel: SkillsPanel::new(window, cx),
@@ -1424,6 +1449,14 @@ impl Shell {
             self.git_status_rx = None;
             ui_changed = true;
         }
+        if let Some((key, rx)) = &self.git_context_rx
+            && let Ok(ctx) = rx.try_recv()
+        {
+            let key = key.clone();
+            self.git_context_cache.insert(key, (Instant::now(), ctx));
+            self.git_context_rx = None;
+            ui_changed = true;
+        }
         if self.composer_needs_clear {
             self.composer_needs_clear = false;
             self.composer
@@ -1633,6 +1666,33 @@ impl Shell {
         self.answer_chat_permission(&chat_id, approve, cx)
     }
 
+    pub(super) fn answer_chat_permission_option(
+        &mut self,
+        chat_id: &str,
+        req_id: String,
+        option_id: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(live) = self.agents.get_mut(chat_id) else {
+            return false;
+        };
+        let Some(perm) = live.permissions.iter().find(|p| p.id == req_id).cloned() else {
+            return false;
+        };
+        let is_reject = option_id.contains("reject") || option_id.contains("deny");
+        if let Some(handle) = &live.handle {
+            handle.answer_permission(req_id.clone(), Some(option_id));
+        }
+        live.permissions.retain(|p| p.id != req_id);
+        live.phase = if is_reject {
+            format!("Отклонено: {}", perm.title)
+        } else {
+            format!("Разрешено: {}", perm.title)
+        };
+        cx.notify();
+        true
+    }
+
     pub(super) fn answer_chat_permission(
         &mut self,
         chat_id: &str,
@@ -1697,6 +1757,7 @@ impl Render for Shell {
         {
             if let Some(folder) = chat.folders.first() {
                 self.ensure_git_status(folder, chat.ssh_host.as_deref());
+                self.ensure_git_context(folder, chat.ssh_host.as_deref());
             }
             let cache_key = Self::file_index_cache_key(chat.ssh_host.as_deref(), &chat.folders);
             self.ensure_file_index(&cache_key, &chat.folders, chat.ssh_host.as_deref());
@@ -1742,6 +1803,8 @@ impl Render for Shell {
                     && !self.projects_popup_open
                     && !self.composer_popup_open
                     && !self.switcher_open
+                    && !self.file_viewer.open
+                    && !self.shortcuts_open
                     && !self.settings_panel.open
                     && !self.git_panel.open
                     && !self.skills_panel.open
@@ -1780,6 +1843,12 @@ impl Render for Shell {
             })
             .when(self.composer_popup_open, |view| {
                 view.child(self.render_composer_popup(window, cx))
+            })
+            .when(self.file_viewer.open, |view| {
+                view.child(self.render_file_viewer(window, cx))
+            })
+            .when(self.shortcuts_open, |view| {
+                view.child(self.render_shortcuts_popup(window, cx))
             })
             .when(self.palette_open, |view| {
                 view.child(self.render_palette(window, cx))

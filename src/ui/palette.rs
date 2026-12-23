@@ -12,6 +12,12 @@ enum PaletteAction {
     NewGroup,
     ToggleTheme,
     OpenProjects,
+    OpenFile(String),
+    OpenFilePicker,
+    ToggleZenMode,
+    OpenShortcuts,
+    CollapseOldTurns,
+    ExpandAllTurns,
     FindInChat,
     ExportChat(String),
     RefreshQuota,
@@ -84,8 +90,59 @@ impl Shell {
     }
 
     fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
-        let q = query.trim().to_lowercase();
+        let raw = query.trim();
+        let (mode, inner) = if let Some(rest) = raw.strip_prefix('@') {
+            ('@', rest.trim().to_lowercase())
+        } else if let Some(rest) = raw.strip_prefix('#') {
+            ('#', rest.trim().to_lowercase())
+        } else if let Some(rest) = raw.strip_prefix('>') {
+            ('>', rest.trim().to_lowercase())
+        } else {
+            (' ', raw.to_lowercase())
+        };
+        let q = inner;
         let mut entries = Vec::new();
+
+        if mode == '@' {
+            for rel in self.file_viewer_candidates(&q).into_iter().take(24) {
+                let name = std::path::Path::new(&rel)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rel.clone());
+                entries.push(PaletteEntry {
+                    title: name,
+                    subtitle: rel.clone(),
+                    badge: Some("файл".into()),
+                    action: PaletteAction::OpenFile(rel),
+                });
+            }
+            return entries;
+        }
+
+        if mode == '#' {
+            for project in &self.workspace.projects {
+                if !q.is_empty() && !project.name.to_lowercase().contains(&q) {
+                    continue;
+                }
+                let latest_chat = self
+                    .workspace
+                    .chats
+                    .iter()
+                    .filter(|c| c.project_id == project.id && !c.archived)
+                    .max_by_key(|c| c.activity_at());
+                let Some(chat) = latest_chat else {
+                    continue;
+                };
+                entries.push(PaletteEntry {
+                    title: project.name.clone(),
+                    subtitle: chat.title.clone(),
+                    badge: Some("проект".into()),
+                    action: PaletteAction::SelectChat(chat.id.clone()),
+                });
+            }
+            entries.truncate(24);
+            return entries;
+        }
 
         // Quick commands
         let mut commands = vec![
@@ -136,6 +193,18 @@ impl Shell {
                 action: PaletteAction::OpenProjects,
             },
             PaletteEntry {
+                title: "Режим чтения (Zen Mode)".into(),
+                subtitle: "Скрыть верхнюю и нижнюю панели для максимального фокуса".into(),
+                badge: Some("F11".into()),
+                action: PaletteAction::ToggleZenMode,
+            },
+            PaletteEntry {
+                title: "Горячие клавиши".into(),
+                subtitle: "Показать шпаргалку по всем комбинациям Quasar".into(),
+                badge: Some("?".into()),
+                action: PaletteAction::OpenShortcuts,
+            },
+            PaletteEntry {
                 title: "Обновить лимиты аккаунта".into(),
                 subtitle: "Запросить актуальный остаток через agy usage".into(),
                 badge: None,
@@ -165,6 +234,12 @@ impl Shell {
                 action: PaletteAction::OpenComposer,
             });
             if is_local_folder {
+                commands.push(PaletteEntry {
+                    title: "Открыть файл проекта".into(),
+                    subtitle: "Быстрый поиск и предпросмотр файла внутри Quasar".into(),
+                    badge: Some("Ctrl+O".into()),
+                    action: PaletteAction::OpenFilePicker,
+                });
                 commands.push(PaletteEntry {
                     title: "Открыть папку в Проводнике".into(),
                     subtitle: "Показать рабочую папку текущего чата".into(),
@@ -201,6 +276,18 @@ impl Shell {
                 subtitle: "Поиск по сообщениям открытого чата".into(),
                 badge: Some("Ctrl+F".into()),
                 action: PaletteAction::FindInChat,
+            });
+            commands.push(PaletteEntry {
+                title: "Свернуть старые ответы".into(),
+                subtitle: "Оставить развёрнутыми только 2 последних ответа агента".into(),
+                badge: None,
+                action: PaletteAction::CollapseOldTurns,
+            });
+            commands.push(PaletteEntry {
+                title: "Развернуть все ответы".into(),
+                subtitle: "Показать все свёрнутые ответы агента в этом чате".into(),
+                badge: None,
+                action: PaletteAction::ExpandAllTurns,
             });
             commands.push(PaletteEntry {
                 title: "Экспорт текущего чата в Markdown".into(),
@@ -256,6 +343,11 @@ impl Shell {
             {
                 entries.push(cmd);
             }
+        }
+
+        if mode == '>' {
+            entries.truncate(24);
+            return entries;
         }
 
         // Chats sorted by recent activity
@@ -326,6 +418,26 @@ impl Shell {
                 cx.notify();
             }
             PaletteAction::OpenProjects => self.open_projects_popup(window, cx),
+            PaletteAction::OpenFile(rel) => self.open_file_preview(&rel, None, window, cx),
+            PaletteAction::OpenFilePicker => self.open_file_picker(window, cx),
+            PaletteAction::ToggleZenMode => {
+                self.zen_mode = !self.zen_mode;
+                cx.notify();
+            }
+            PaletteAction::OpenShortcuts => {
+                self.shortcuts_open = true;
+                cx.notify();
+            }
+            PaletteAction::CollapseOldTurns => {
+                if let Some(id) = self.workspace.selected_chat.clone() {
+                    self.collapse_old_turns(&id, cx);
+                }
+            }
+            PaletteAction::ExpandAllTurns => {
+                if let Some(id) = self.workspace.selected_chat.clone() {
+                    self.expand_all_turns(&id, cx);
+                }
+            }
             PaletteAction::FindInChat => self.open_find(window, cx),
             PaletteAction::ExportChat(id) => self.export_chat(&id, cx),
             PaletteAction::RefreshQuota => self.refresh_quota(cx),
@@ -715,9 +827,33 @@ impl Shell {
                         && !self.palette_open
                         && !self.projects_popup_open
                         && !self.composer_popup_open
+                        && !self.file_viewer.open
+                        && !self.shortcuts_open
                         && self.editor.is_none()
                     {
                         self.switch_recent_chat(event.keystroke.modifiers.shift, cx);
+                    }
+                    return;
+                }
+                "o" => {
+                    if self.loaded
+                        && !self.palette_open
+                        && !self.shortcuts_open
+                        && self.editor.is_none()
+                        && !self.codex_import_panel.open
+                    {
+                        if self.file_viewer.open {
+                            self.close_file_viewer(window, cx);
+                        } else if self.workspace.selected_chat.is_some() {
+                            self.open_file_picker(window, cx);
+                        }
+                    }
+                    return;
+                }
+                "z" if event.keystroke.modifiers.shift => {
+                    if self.loaded {
+                        self.zen_mode = !self.zen_mode;
+                        cx.notify();
                     }
                     return;
                 }
@@ -742,6 +878,8 @@ impl Shell {
                 "p" | "b" => {
                     if self.loaded
                         && !self.palette_open
+                        && !self.file_viewer.open
+                        && !self.shortcuts_open
                         && self.editor.is_none()
                         && !self.codex_import_panel.open
                     {
@@ -754,7 +892,11 @@ impl Shell {
                     return;
                 }
                 "l" => {
-                    if self.loaded && !self.palette_open {
+                    if self.loaded
+                        && !self.palette_open
+                        && !self.file_viewer.open
+                        && !self.shortcuts_open
+                    {
                         if self.composer_popup_open {
                             self.close_composer_popup(window, cx);
                         } else if self.workspace.selected_chat.is_some() {
@@ -769,6 +911,24 @@ impl Shell {
                     if self.loaded && self.workspace.selected_chat.is_some() {
                         self.open_find(window, cx);
                     }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if !ctrl && !event.keystroke.modifiers.alt {
+            match key {
+                "f11" if self.loaded => {
+                    self.zen_mode = !self.zen_mode;
+                    cx.notify();
+                    return;
+                }
+                "f1" if self.loaded && !self.palette_open => {
+                    self.shortcuts_open = !self.shortcuts_open;
+                    if !self.shortcuts_open {
+                        self.focus_handle.focus(window, cx);
+                    }
+                    cx.notify();
                     return;
                 }
                 _ => {}
@@ -881,11 +1041,25 @@ impl Shell {
                 _ => {}
             }
         }
+        if self.shortcuts_open {
+            if key == "escape" {
+                self.shortcuts_open = false;
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+                return;
+            }
+            return;
+        }
+        if self.file_viewer.open && self.handle_file_viewer_key(key, window, cx) {
+            return;
+        }
         // Quick direct triggers to open the Composer popup without clicking or pressing Ctrl+L
         let no_overlay = !self.palette_open
             && !self.projects_popup_open
             && !self.switcher_open
             && !self.composer_popup_open
+            && !self.file_viewer.open
+            && !self.shortcuts_open
             && !self.find_open
             && !self.settings_panel.open
             && !self.codex_import_panel.open
@@ -894,6 +1068,16 @@ impl Shell {
             && !self.context_metrics_open
             && !self.quota.open
             && self.editor.is_none();
+        if self.loaded
+            && no_overlay
+            && !ctrl
+            && !event.keystroke.modifiers.alt
+            && event.keystroke.key_char.as_deref() == Some("?")
+        {
+            self.shortcuts_open = true;
+            cx.notify();
+            return;
+        }
         if self.loaded
             && no_overlay
             && !ctrl
@@ -927,6 +1111,8 @@ impl Shell {
             && !self.palette_open
             && !self.projects_popup_open
             && !self.switcher_open
+            && !self.file_viewer.open
+            && !self.shortcuts_open
             && !self.settings_panel.open
             && !self.codex_import_panel.open
             && !self.git_panel.open
@@ -943,6 +1129,8 @@ impl Shell {
             && !self.projects_popup_open
             && !self.switcher_open
             && !self.composer_popup_open
+            && !self.file_viewer.open
+            && !self.shortcuts_open
             && !self.settings_panel.open
             && !self.codex_import_panel.open
             && !self.git_panel.open
@@ -964,6 +1152,8 @@ impl Shell {
         if self.git_panel.open
             && !self.palette_open
             && !self.projects_popup_open
+            && !self.file_viewer.open
+            && !self.shortcuts_open
             && !self.settings_panel.open
             && !self.codex_import_panel.open
             && !self.context_metrics_open
@@ -986,6 +1176,8 @@ impl Shell {
         // Keyboard navigation for composer @file mentions and /slash templates
         if !self.palette_open
             && !self.projects_popup_open
+            && !self.file_viewer.open
+            && !self.shortcuts_open
             && !self.settings_panel.open
             && !self.codex_import_panel.open
             && !self.git_panel.open
@@ -1027,6 +1219,9 @@ impl Shell {
                 self.close_projects_popup(window, cx);
             } else if self.editor.is_some() {
                 self.editor = None;
+                cx.notify();
+            } else if self.zen_mode {
+                self.zen_mode = false;
                 cx.notify();
             } else if let Some(id) = self.workspace.selected_chat.clone()
                 && self
@@ -1192,11 +1387,208 @@ impl Shell {
                             .border_color(rgb(colors.border_subtle))
                             .text_xs()
                             .text_color(rgb(colors.muted))
-                            .child("↑↓ — выбор · Enter — открыть · Esc — закрыть"),
+                            .child("↑↓ — выбор · Enter — открыть · @ файлы · # проекты · > команды · Esc — закрыть"),
                     )
                     .with_animation(
                         "palette-enter",
                         Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(0.35 + 0.65 * delta).mt(px((1.0 - delta) * 8.0)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_shortcuts_popup(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = palette(cx);
+        let groups: &[(&str, &[(&str, &str)])] = &[
+            (
+                "Навигация",
+                &[
+                    ("Ctrl+K", "Палитра команд и чатов"),
+                    ("Ctrl+P / Ctrl+B", "Проекты, группы и чаты"),
+                    ("Ctrl+Tab", "Недавние чаты (MRU)"),
+                    ("Ctrl+O", "Открыть файл проекта / предпросмотр"),
+                    ("Ctrl+F", "Поиск по текущему чату"),
+                    ("Alt+↑ / Alt+↓", "Переход между вашими сообщениями"),
+                    ("Alt+A", "Чат, требующий внимания"),
+                ],
+            ),
+            (
+                "Composer и ввод",
+                &[
+                    ("Ctrl+L", "Открыть или скрыть окно ввода"),
+                    ("Enter", "Начать ввод в пустом чате"),
+                    ("/", "Вставить шаблон промпта"),
+                    ("@", "Упомянуть файл проекта"),
+                    ("Tab", "Дополнить выбранный пункт"),
+                    ("Ctrl+N", "Новый чат в текущем проекте"),
+                ],
+            ),
+            (
+                "Работа с агентом",
+                &[
+                    ("Alt+Y", "Разрешить действие инструмента"),
+                    ("Alt+N", "Отклонить действие инструмента"),
+                    ("Esc", "Закрыть окно / остановить агента"),
+                ],
+            ),
+            (
+                "Чтение и вид",
+                &[
+                    ("F11 / Ctrl+Shift+Z", "Режим чтения (Zen Mode)"),
+                    ("Ctrl++ / Ctrl+-", "Масштаб текста сообщений"),
+                    ("? / F1", "Открыть или скрыть эту шпаргалку"),
+                ],
+            ),
+        ];
+
+        let mut grid = div()
+            .id("shortcuts-grid")
+            .p_4()
+            .grid()
+            .grid_cols(2)
+            .gap_4()
+            .max_h(px(480.))
+            .overflow_y_scroll();
+        for (title, rows) in groups {
+            let mut section = div().flex().flex_col().gap_1p5().child(
+                div()
+                    .mb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(colors.brand))
+                    .child(*title),
+            );
+            for (keys, desc) in *rows {
+                section = section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .py_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(colors.text))
+                                .text_ellipsis()
+                                .child(*desc),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded_md()
+                                .bg(rgb(colors.panel))
+                                .border_1()
+                                .border_color(rgb(colors.border_subtle))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(colors.muted))
+                                .child(*keys),
+                        ),
+                );
+            }
+            grid = grid.child(section);
+        }
+
+        div()
+            .id("shortcuts-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000099))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(88.))
+            .px_6()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.shortcuts_open = false;
+                this.focus_handle.focus(window, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("shortcuts-dialog")
+                    .occlude()
+                    .w(px(680.))
+                    .max_w_full()
+                    .rounded_2xl()
+                    .overflow_hidden()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(colors.elevated), 0.0),
+                        linear_color_stop(rgb(colors.card), 1.0),
+                    ))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .shadow_2xl()
+                    .flex()
+                    .flex_col()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .h(px(48.))
+                            .px_4()
+                            .bg(rgb(colors.panel))
+                            .border_b_1()
+                            .border_color(rgb(colors.border_subtle))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .bg(rgb(colors.brand)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(colors.text))
+                                            .child("Горячие клавиши"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("close-shortcuts")
+                                    .label("Esc")
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.shortcuts_open = false;
+                                        this.focus_handle.focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(grid)
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .bg(rgb(colors.panel))
+                            .border_t_1()
+                            .border_color(rgb(colors.border_subtle))
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .child("? / F1 / Esc — закрыть шпаргалку · Ctrl+клик по файлу открывает его во внешней IDE"),
+                    )
+                    .with_animation(
+                        "shortcuts-enter",
+                        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
                         |el, delta| el.opacity(0.35 + 0.65 * delta).mt(px((1.0 - delta) * 8.0)),
                     ),
             )

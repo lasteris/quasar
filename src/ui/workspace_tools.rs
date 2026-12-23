@@ -320,7 +320,77 @@ pub(super) fn open_in_editor(folder: &str, editor_cmd: &str) {
     }
 }
 
+fn percent_decode_bytes(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_local_file_link(url: &str) -> Option<(String, Option<usize>)> {
+    let trimmed = url.trim();
+    let after_scheme = trimmed
+        .strip_prefix("file://localhost/")
+        .map(|s| format!("/{s}"))
+        .or_else(|| trimmed.strip_prefix("file://").map(str::to_owned))?;
+    let (raw_path, fragment) = match after_scheme.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (after_scheme.as_str(), None),
+    };
+    let line = fragment.and_then(|frag| {
+        let stripped = frag
+            .strip_prefix('L')
+            .or_else(|| frag.strip_prefix('l'))
+            .unwrap_or(frag);
+        let digits: String = stripped
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<usize>().ok().filter(|&n| n > 0)
+    });
+    let mut decoded = percent_decode_bytes(raw_path);
+    // On Windows file:///C:/... produces "/C:/..." — strip leading slash before drive letter.
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        decoded.remove(0);
+    }
+    if decoded.is_empty() {
+        return None;
+    }
+    Some((decoded, line))
+}
+
 pub(super) fn open_file_in_editor(folder: &str, file_path: &str, editor_cmd: &str) {
+    open_file_at_line_in_editor(folder, file_path, None, editor_cmd);
+}
+
+pub(super) fn open_file_at_line_in_editor(
+    folder: &str,
+    file_path: &str,
+    line: Option<usize>,
+    editor_cmd: &str,
+) {
     let target = if Path::new(file_path).is_absolute() || folder.is_empty() {
         file_path.to_owned()
     } else {
@@ -329,7 +399,39 @@ pub(super) fn open_file_in_editor(folder: &str, file_path: &str, editor_cmd: &st
             .to_string_lossy()
             .into_owned()
     };
-    open_in_editor(&target, editor_cmd);
+    let editor = if editor_cmd.trim().is_empty() {
+        "code"
+    } else {
+        editor_cmd.trim()
+    };
+    let base = Path::new(editor)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(editor)
+        .to_ascii_lowercase();
+    let args: Vec<String> = match (line, base.as_str()) {
+        (Some(ln), "code" | "code-insiders" | "cursor" | "windsurf" | "codium") => {
+            vec!["--goto".into(), format!("{target}:{ln}")]
+        }
+        (Some(ln), "zed") => vec![format!("{target}:{ln}")],
+        _ => vec![target],
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C")
+            .arg(editor)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = Command::new(editor).args(&args).spawn();
+    }
 }
 
 pub(super) fn play_question_sound(enabled: bool) {
@@ -640,6 +742,81 @@ pub(super) fn fetch_git_diff_blocking(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct GitRepoContext {
+    pub last_commit: Option<String>,
+    pub dirty_files: Vec<String>,
+}
+
+pub(super) fn fetch_git_context(folder: &str, ssh_host: Option<&str>) -> GitRepoContext {
+    if folder.is_empty() {
+        return GitRepoContext::default();
+    }
+    if let Some(host) = ssh_host {
+        let log_out = run_ssh_capture(
+            host,
+            &format!(
+                "git -C {} log -n 1 --pretty=%s 2>/dev/null",
+                posix_quote(folder)
+            ),
+        )
+        .unwrap_or_default();
+        let st_out = run_ssh_capture(
+            host,
+            &format!(
+                "git -C {} status --porcelain=v1 2>/dev/null",
+                posix_quote(folder)
+            ),
+        )
+        .unwrap_or_default();
+        let last_commit = log_out
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let dirty_files = parse_git_changed_files(&st_out)
+            .into_iter()
+            .take(4)
+            .map(|f| f.path)
+            .collect();
+        GitRepoContext {
+            last_commit,
+            dirty_files,
+        }
+    } else {
+        let log_out = background_command("git")
+            .args(["-C", folder, "log", "-n", "1", "--pretty=%s"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .unwrap_or_default();
+        let st_out = background_command("git")
+            .args(["-C", folder, "status", "--porcelain=v1"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .unwrap_or_default();
+        let last_commit = log_out
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let dirty_files = parse_git_changed_files(&st_out)
+            .into_iter()
+            .take(4)
+            .map(|f| f.path)
+            .collect();
+        GitRepoContext {
+            last_commit,
+            dirty_files,
+        }
+    }
+}
+
 fn collect_project_files(folders: &[String]) -> Vec<String> {
     let mut results = Vec::new();
     const MAX_FILES: usize = 600;
@@ -831,5 +1008,66 @@ impl Shell {
         self.git_status_cache
             .get(&key)
             .and_then(|(_, status)| status.as_ref())
+    }
+
+    pub(super) fn ensure_git_context(&mut self, folder: &str, ssh_host: Option<&str>) {
+        let key = git_cache_key(ssh_host, folder);
+        if let Some((at, _)) = self.git_context_cache.get(&key)
+            && at.elapsed() < Duration::from_secs(20)
+        {
+            return;
+        }
+        if self.git_context_rx.as_ref().is_some_and(|(k, _)| k == &key) {
+            return;
+        }
+        let folder_owned = folder.to_owned();
+        let host_owned = ssh_host.map(ToOwned::to_owned);
+        let (tx, rx) = mpsc::channel();
+        self.git_context_rx = Some((key, rx));
+        let wakeup = self.wakeup.clone();
+        std::thread::spawn(move || {
+            let ctx = fetch_git_context(&folder_owned, host_owned.as_deref());
+            let _ = tx.send(ctx);
+            wakeup();
+        });
+    }
+
+    pub(super) fn current_git_context(
+        &self,
+        folder: &str,
+        ssh_host: Option<&str>,
+    ) -> Option<&GitRepoContext> {
+        let key = git_cache_key(ssh_host, folder);
+        self.git_context_cache.get(&key).map(|(_, ctx)| ctx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_local_file_link;
+
+    #[test]
+    fn parses_windows_file_url_with_line_range() {
+        assert_eq!(
+            parse_local_file_link("file:///C:/repo/src/Foo.java#L42-L58"),
+            Some(("C:/repo/src/Foo.java".into(), Some(42)))
+        );
+    }
+
+    #[test]
+    fn parses_percent_encoded_utf8_and_spaces() {
+        assert_eq!(
+            parse_local_file_link("file:///C:/My%20Repo/%D0%A2%D0%B5%D1%81%D1%82.rs#L7"),
+            Some(("C:/My Repo/Тест.rs".into(), Some(7)))
+        );
+    }
+
+    #[test]
+    fn parses_localhost_file_url_and_ignores_http() {
+        assert_eq!(
+            parse_local_file_link("file://localhost/C:/repo/a.js"),
+            Some(("C:/repo/a.js".into(), None))
+        );
+        assert_eq!(parse_local_file_link("https://example.com/file.rs"), None);
     }
 }

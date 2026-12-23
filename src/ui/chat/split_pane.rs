@@ -53,6 +53,7 @@ impl Shell {
             .as_ref()
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
             .map(|(id, _)| id.clone());
+        let expanded_groups = self.expanded_tool_groups.clone();
         let owner = cx.entity().downgrade();
 
         let mut list = div()
@@ -88,41 +89,141 @@ impl Shell {
         } else {
             for item in display_items.into_iter().skip(skipped) {
                 match item {
-                    ChatDisplayItem::ToolGroup { tools, .. } => {
+                    ChatDisplayItem::ToolGroup {
+                        id: group_id,
+                        tools,
+                    } => {
+                        let expanded = expanded_groups.contains(&group_id);
+                        let toggle_id = group_id.clone();
+                        let toggle_owner = owner.clone();
                         let last = tools
                             .last()
                             .map(|t| split_tool_message(&t.text).0)
                             .unwrap_or_else(|| "Действие агента".into());
-                        list = list.child(
-                            div()
+                        let mut group_card = div()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(colors.border_subtle))
+                            .when(expanded, |s| s.bg(rgb(colors.panel)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("split-tool-{group_id}")))
+                                    .px_3()
+                                    .py_1p5()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .hover(|s| s.text_color(rgb(colors.text)))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = toggle_owner.update(cx, |this, cx| {
+                                            if !this.expanded_tool_groups.remove(&toggle_id) {
+                                                this.expanded_tool_groups.insert(toggle_id.clone());
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(if expanded { "▾" } else { "▸" })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .child(format!("⚙ {} действий · {last}", tools.len())),
+                                    ),
+                            );
+                        if expanded {
+                            let mut body = div()
                                 .px_3()
-                                .py_1p5()
-                                .rounded_lg()
-                                .border_1()
+                                .pb_2()
+                                .pt_1()
+                                .border_t_1()
                                 .border_color(rgb(colors.border_subtle))
-                                .text_xs()
-                                .text_color(rgb(colors.muted))
-                                .child(format!("⚙ {} действий · {last}", tools.len())),
-                        );
+                                .flex()
+                                .flex_col()
+                                .gap_1();
+                            for tool in tools {
+                                let (title, _) = split_tool_message(&tool.text);
+                                body = body.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(colors.muted))
+                                        .text_ellipsis()
+                                        .child(format!("· {title}")),
+                                );
+                            }
+                            group_card = group_card.child(body);
+                        }
+                        list = list.child(group_card);
                     }
                     ChatDisplayItem::Message(msg) => {
                         let user = msg.role == "user";
+                        let is_copied = copied_id.as_deref() == Some(msg.id.as_str());
+                        let copy_text = msg.text.clone();
+                        let copy_msg_id = msg.id.clone();
+                        let copy_owner = owner.clone();
+                        let msg_group = SharedString::from(format!("split-msg-{}", msg.id));
                         list = list.child(
                             div()
+                                .group(msg_group.clone())
                                 .p_3()
                                 .rounded_xl()
                                 .when(user, |s| s.bg(rgb(colors.card)))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if user {
-                                            colors.muted
-                                        } else {
-                                            colors.accent
-                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
                                         .mb_1()
-                                        .child(if user { "Вы" } else { "Antigravity" }),
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(if user {
+                                                    colors.muted
+                                                } else {
+                                                    colors.accent
+                                                }))
+                                                .child(if user { "Вы" } else { "Antigravity" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .when(!is_copied, |el| {
+                                                    el.opacity(0.0)
+                                                        .group_hover(msg_group, |s| s.opacity(1.0))
+                                                })
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "split-copy-{}",
+                                                        msg.id
+                                                    )))
+                                                    .label(if is_copied {
+                                                        "✓"
+                                                    } else {
+                                                        "Копия"
+                                                    })
+                                                    .ghost()
+                                                    .small()
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                copy_text.clone(),
+                                                            ),
+                                                        );
+                                                        let _ =
+                                                            copy_owner.update(cx, |this, cx| {
+                                                                this.copied_message = Some((
+                                                                    copy_msg_id.clone(),
+                                                                    Instant::now(),
+                                                                ));
+                                                                cx.notify();
+                                                            });
+                                                    }),
+                                                ),
+                                        ),
                                 )
                                 .child(super::messages::render_markdown_with_code_copy(
                                     &format!("split-body-{}", msg.id),
@@ -153,13 +254,12 @@ impl Shell {
                 .label(option.name.clone())
                 .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(live) = this.agents.get_mut(&target_chat) {
-                        if let Some(handle) = &live.handle {
-                            handle.answer_permission(req_id.clone(), Some(option_id.clone()));
-                        }
-                        live.permissions.retain(|p| p.id != req_id);
-                    }
-                    cx.notify();
+                    this.answer_chat_permission_option(
+                        &target_chat,
+                        req_id.clone(),
+                        option_id.clone(),
+                        cx,
+                    );
                 }));
                 if option.is_primary {
                     b = b.primary();

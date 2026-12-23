@@ -81,8 +81,13 @@ impl Shell {
         let terminal_cmd = self.workspace.settings.terminal_command.clone();
         let editor_cmd = self.workspace.settings.editor_command.clone();
 
-        // Build contextual quick prompt chips (max 4, high signal)
+        // Build real git-driven contextual quick prompt chips (max 4, high signal)
         let mut chips: Vec<(String, String, bool)> = Vec::new();
+        let git_ctx = if !first_folder.is_empty() {
+            self.current_git_context(first_folder, chat.ssh_host.as_deref())
+        } else {
+            None
+        };
         if let Some(git) = &git_status
             && git.dirty_count > 0
         {
@@ -91,6 +96,39 @@ impl Shell {
                 "Посмотри текущие незакоммиченные изменения (git status и git diff), кратко объясни суть и предложи улучшения или риски.".to_owned(),
                 true,
             ));
+        }
+        if let Some(ctx) = git_ctx {
+            for dirty in ctx.dirty_files.iter().take(2) {
+                if chips.len() >= 4 {
+                    break;
+                }
+                let file_name = std::path::Path::new(dirty)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dirty.clone());
+                chips.push((
+                    format!("Правки: {file_name}"),
+                    format!(
+                        "Разбери изменения в @{dirty} — что поменялось и нет ли рисков или багов."
+                    ),
+                    false,
+                ));
+            }
+            if chips.len() < 4
+                && let Some(commit) = &ctx.last_commit
+            {
+                let short: String = commit.chars().take(34).collect();
+                let ellipsis = if commit.chars().count() > 34 {
+                    "…"
+                } else {
+                    ""
+                };
+                chips.push((
+                    format!("Коммит: {short}{ellipsis}"),
+                    format!("Посмотри последний коммит («{commit}») и кратко оцени качество изменений, потенциальные проблемы и тесты."),
+                    false,
+                ));
+            }
         }
         for tpl in self.workspace.all_templates().into_iter().take(2) {
             if chips.len() >= 4 {

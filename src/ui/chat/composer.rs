@@ -641,6 +641,8 @@ impl Shell {
                 if this.palette_open
                     || this.projects_popup_open
                     || this.switcher_open
+                    || this.file_viewer.open
+                    || this.shortcuts_open
                     || this.settings_panel.open
                     || this.git_panel.open
                     || this.context_metrics_open

@@ -262,23 +262,33 @@ impl Shell {
                     let f3 = folder.clone();
                     let tc = ctx_term_cmd.clone();
                     let ec = ctx_editor_cmd.clone();
+                    let o_fv = ctx_owner.clone();
                     menu = menu
                         .item(
-                            PopupMenuItem::new("Открыть папку в Проводнике")
+                            PopupMenuItem::new("Открыть файл… (Ctrl+O)")
+                                .icon(IconName::Search)
+                                .on_click(move |_, window, cx| {
+                                    let _ = o_fv.update(cx, |this, cx| {
+                                        this.open_file_picker(window, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Открыть папку проекта в Проводнике")
                                 .icon(IconName::FolderOpen)
                                 .on_click(move |_, _, _| {
                                     workspace_tools::open_in_explorer(&f1);
                                 }),
                         )
                         .item(
-                            PopupMenuItem::new("Открыть терминал")
+                            PopupMenuItem::new("Открыть терминал в проекте")
                                 .icon(IconName::Server)
                                 .on_click(move |_, _, _| {
                                     workspace_tools::open_in_terminal(&f2, &tc);
                                 }),
                         )
                         .item(
-                            PopupMenuItem::new("Открыть в редакторе (IDE)")
+                            PopupMenuItem::new("Открыть проект в редакторе (IDE)")
                                 .icon(IconName::Monitor)
                                 .on_click(move |_, _, _| {
                                     workspace_tools::open_in_editor(&f3, &ec);
@@ -308,7 +318,11 @@ impl Shell {
                     }
                     let o_find = ctx_owner.clone();
                     let o_exp = ctx_owner.clone();
+                    let o_col = ctx_owner.clone();
+                    let o_exp_all = ctx_owner.clone();
                     let exp_id = ctx_chat.id.clone();
+                    let col_id = ctx_chat.id.clone();
+                    let exp_all_id = ctx_chat.id.clone();
                     menu = menu
                         .item(
                             PopupMenuItem::new("Найти в чате (Ctrl+F)")
@@ -323,6 +337,20 @@ impl Shell {
                                     });
                                 }),
                         )
+                        .item(PopupMenuItem::new("Свернуть старые ответы").on_click(
+                            move |_, _, cx| {
+                                let _ = o_col.update(cx, |this, cx| {
+                                    this.collapse_old_turns(&col_id, cx);
+                                });
+                            },
+                        ))
+                        .item(PopupMenuItem::new("Развернуть все ответы").on_click(
+                            move |_, _, cx| {
+                                let _ = o_exp_all.update(cx, |this, cx| {
+                                    this.expand_all_turns(&exp_all_id, cx);
+                                });
+                            },
+                        ))
                         .item(
                             PopupMenuItem::new("Экспорт в Markdown…")
                                 .icon(IconName::Copy)
@@ -338,140 +366,132 @@ impl Shell {
             .into_any_element()
         };
 
+        let zen = self.zen_mode;
         let mut pane = div()
             .id("chat-pane")
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(px(50.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .bg(rgb(colors.panel))
-                    .border_b_1()
-                    .border_color(rgb(colors.border_subtle))
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .id("open-projects-popup")
-                            .h(px(28.))
-                            .px_2()
-                            .flex_shrink_0()
-                            .rounded_lg()
-                            .bg(rgb(if self.projects_popup_open {
-                                colors.brand_soft
-                            } else {
-                                colors.card
-                            }))
-                            .border_1()
-                            .border_color(rgb(if self.projects_popup_open {
-                                colors.brand
-                            } else {
-                                colors.border_subtle
-                            }))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(colors.text))
-                            .hover(|s| s.border_color(rgb(colors.brand)).bg(rgb(colors.brand_soft)))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Открыть проекты и чаты (Ctrl+P / Ctrl+B)",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.loaded {
-                                    this.open_projects_popup(window, cx);
-                                }
-                            }))
-                            .child(img("quasar.png").size(px(18.)))
-                            .child("Проекты")
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .bg(rgb(colors.panel))
-                                    .border_1()
-                                    .border_color(rgb(colors.border_subtle))
-                                    .text_xs()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(rgb(colors.muted))
-                                    .child("Ctrl+P"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .flex_shrink_0()
-                            .bg(rgb(colors.border)),
-                    )
-                    .child(header_left)
-                    .child(
-                        div()
-                            .id("open-command-palette")
-                            .h(px(26.))
-                            .px_2()
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .bg(rgb(colors.card))
-                            .border_1()
-                            .border_color(rgb(colors.border_subtle))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(colors.muted))
-                            .hover(|s| {
-                                s.border_color(rgb(colors.brand))
-                                    .text_color(rgb(colors.text))
-                            })
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Палитра команд (Ctrl+K)",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.loaded {
-                                    this.open_palette(window, cx);
-                                }
-                            }))
-                            .child("Ctrl+K"),
-                    )
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .flex_shrink_0()
-                            .bg(rgb(colors.border)),
-                    )
-                    .when(show_agy_pill, |row| {
-                        row.child(
+            .when(zen, |pane| {
+                pane.child(
+                    div()
+                        .id("exit-zen-pill")
+                        .absolute()
+                        .top(px(14.))
+                        .right(px(18.))
+                        .px_2p5()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(colors.card))
+                        .border_1()
+                        .border_color(rgb(colors.border_subtle))
+                        .opacity(0.65)
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(rgb(colors.muted))
+                        .hover(|s| {
+                            s.opacity(1.0)
+                                .border_color(rgb(colors.brand))
+                                .text_color(rgb(colors.text))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.zen_mode = false;
+                            cx.notify();
+                        }))
+                        .child("Zen · F11"),
+                )
+            })
+            .when(!zen, |pane| {
+                pane.child(
+                    div()
+                        .h(px(50.))
+                        .flex_shrink_0()
+                        .px_4()
+                        .bg(rgb(colors.panel))
+                        .border_b_1()
+                        .border_color(rgb(colors.border_subtle))
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(
                             div()
-                                .id("copy-agy-path")
+                                .id("open-projects-popup")
+                                .h(px(28.))
+                                .px_2()
+                                .flex_shrink_0()
+                                .rounded_lg()
+                                .bg(rgb(if self.projects_popup_open {
+                                    colors.brand_soft
+                                } else {
+                                    colors.card
+                                }))
+                                .border_1()
+                                .border_color(rgb(if self.projects_popup_open {
+                                    colors.brand
+                                } else {
+                                    colors.border_subtle
+                                }))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(colors.text))
+                                .hover(|s| {
+                                    s.border_color(rgb(colors.brand)).bg(rgb(colors.brand_soft))
+                                })
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Открыть проекты и чаты (Ctrl+P / Ctrl+B)",
+                                    )
+                                    .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.loaded {
+                                        this.open_projects_popup(window, cx);
+                                    }
+                                }))
+                                .child(img("quasar.png").size(px(18.)))
+                                .child("Проекты")
+                                .child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .bg(rgb(colors.panel))
+                                        .border_1()
+                                        .border_color(rgb(colors.border_subtle))
+                                        .text_xs()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(rgb(colors.muted))
+                                        .child("Ctrl+P"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(1.))
+                                .h(px(16.))
+                                .flex_shrink_0()
+                                .bg(rgb(colors.border)),
+                        )
+                        .child(header_left)
+                        .child(
+                            div()
+                                .id("open-command-palette")
                                 .h(px(26.))
                                 .px_2()
                                 .flex_shrink_0()
-                                .rounded_full()
+                                .rounded_md()
                                 .bg(rgb(colors.card))
                                 .border_1()
                                 .border_color(rgb(colors.border_subtle))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(colors.muted))
@@ -479,68 +499,113 @@ impl Shell {
                                     s.border_color(rgb(colors.brand))
                                         .text_color(rgb(colors.text))
                                 })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(agy_tooltip.clone())
-                                        .build(window, cx)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Палитра команд (Ctrl+K)",
+                                    )
+                                    .build(window, cx)
                                 })
-                                .on_click(move |_, _, cx| {
-                                    if let Some(path) = &copy_path {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            path.clone(),
-                                        ));
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.loaded {
+                                        this.open_palette(window, cx);
                                     }
-                                })
-                                .child(div().size(px(5.)).rounded_full().bg(rgb(colors.brand)))
-                                .child(agy_label),
+                                }))
+                                .child("Ctrl+K"),
                         )
-                    })
-                    .child(self.quota_indicator(chat.as_ref(), colors, cx))
-                    .child(
-                        Button::new("open-context-metrics")
-                            .icon(IconName::Layers)
-                            .ghost()
-                            .small()
-                            .tooltip("Состояние контекста и памяти (группы / проекты / чаты)")
-                            .disabled(!self.loaded)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.context_metrics_open = true;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("open-settings")
-                            .icon(IconName::Settings)
-                            .ghost()
-                            .small()
-                            .tooltip("Настройки Quasar")
-                            .disabled(!self.loaded)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("toggle-theme")
-                            .icon(if self.workspace.light_theme {
-                                IconName::Moon
-                            } else {
-                                IconName::Sun
-                            })
-                            .ghost()
-                            .small()
-                            .tooltip(if self.workspace.light_theme {
-                                "Тёмная тема · Graphite"
-                            } else {
-                                "Светлая тема · Бумага"
-                            })
-                            .disabled(!self.loaded)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.workspace.light_theme = !this.workspace.light_theme;
-                                appearance::apply(this.workspace.light_theme, cx);
-                                this.save();
-                                cx.notify();
-                            })),
-                    ),
-            );
+                        .child(
+                            div()
+                                .w(px(1.))
+                                .h(px(16.))
+                                .flex_shrink_0()
+                                .bg(rgb(colors.border)),
+                        )
+                        .when(show_agy_pill, |row| {
+                            row.child(
+                                div()
+                                    .id("copy-agy-path")
+                                    .h(px(26.))
+                                    .px_2()
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(colors.card))
+                                    .border_1()
+                                    .border_color(rgb(colors.border_subtle))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(colors.muted))
+                                    .hover(|s| {
+                                        s.border_color(rgb(colors.brand))
+                                            .text_color(rgb(colors.text))
+                                    })
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            agy_tooltip.clone(),
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(path) = &copy_path {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                path.clone(),
+                                            ));
+                                        }
+                                    })
+                                    .child(div().size(px(5.)).rounded_full().bg(rgb(colors.brand)))
+                                    .child(agy_label),
+                            )
+                        })
+                        .child(self.quota_indicator(chat.as_ref(), colors, cx))
+                        .child(
+                            Button::new("open-context-metrics")
+                                .icon(IconName::Layers)
+                                .ghost()
+                                .small()
+                                .tooltip("Состояние контекста и памяти (группы / проекты / чаты)")
+                                .disabled(!self.loaded)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.context_metrics_open = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("open-settings")
+                                .icon(IconName::Settings)
+                                .ghost()
+                                .small()
+                                .tooltip("Настройки Quasar")
+                                .disabled(!self.loaded)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("toggle-theme")
+                                .icon(if self.workspace.light_theme {
+                                    IconName::Moon
+                                } else {
+                                    IconName::Sun
+                                })
+                                .ghost()
+                                .small()
+                                .tooltip(if self.workspace.light_theme {
+                                    "Тёмная тема · Graphite"
+                                } else {
+                                    "Светлая тема · Бумага"
+                                })
+                                .disabled(!self.loaded)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workspace.light_theme = !this.workspace.light_theme;
+                                    appearance::apply(this.workspace.light_theme, cx);
+                                    this.save();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            });
 
         let (Some(chat), Some(display_items), Some(meta)) = (chat, display_items, chat_meta) else {
             return pane
@@ -553,7 +618,9 @@ impl Shell {
         if display_items.is_empty() {
             return wrap_pane(
                 pane.child(self.render_start_canvas(&chat, &meta, colors, cx))
-                    .child(self.render_chat_bottom_bar(&chat, false, colors, cx)),
+                    .when(!zen, |p| {
+                        p.child(self.render_chat_bottom_bar(&chat, false, colors, cx))
+                    }),
             );
         }
 
@@ -573,40 +640,49 @@ impl Shell {
         } else {
             Some(find_matches[self.find_cursor % find_matches.len()])
         };
-        if self.find_open {
+        let find_overlay: Option<AnyElement> = if self.find_open {
             let match_count = find_matches.len();
             let status_label = if find_query.is_empty() {
-                "Введите текст".to_owned()
+                "Поиск…".to_owned()
             } else if match_count == 0 {
-                "Нет совпадений".to_owned()
+                "0".to_owned()
             } else {
                 format!("{} / {match_count}", (self.find_cursor % match_count) + 1)
             };
-            pane = pane.child(
+            Some(
                 div()
-                    .px_6()
-                    .py_2()
-                    .bg(rgb(colors.panel))
-                    .border_b_1()
+                    .id("floating-find-bar")
+                    .occlude()
+                    .absolute()
+                    .top(px(12.))
+                    .right(px(28.))
+                    .w(px(360.))
+                    .max_w_full()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_xl()
+                    .bg(rgb(colors.elevated))
+                    .border_1()
                     .border_color(rgb(colors.border))
+                    .shadow_xl()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
                         Icon::new(IconName::Search)
-                            .size(px(14.))
-                            .text_color(rgb(colors.muted)),
+                            .size(px(13.))
+                            .text_color(rgb(colors.brand)),
                     )
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.find_input)))
                     .child(
                         div()
-                            .flex_1()
-                            .max_w(px(420.))
-                            .child(Input::new(&self.find_input)),
-                    )
-                    .child(
-                        div()
+                            .flex_shrink_0()
                             .text_xs()
-                            .text_color(rgb(colors.muted))
+                            .text_color(rgb(if !find_query.is_empty() && match_count == 0 {
+                                colors.error_text
+                            } else {
+                                colors.muted
+                            }))
                             .child(status_label),
                     )
                     .child(
@@ -637,9 +713,119 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_find(window, cx);
                             })),
-                    ),
-            );
-        }
+                    )
+                    .with_animation(
+                        "find-enter",
+                        Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(0.4 + 0.6 * delta),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let busy_pill: Option<AnyElement> = if !zen && busy {
+            let live_ref = self.agents.get(&id);
+            let live_strip_phase = live_ref
+                .map(|a| a.phase.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Работает…")
+                .to_owned();
+            let live_strip_elapsed = live_ref
+                .and_then(|a| a.turn_started_at)
+                .map(|t| format_duration_short(t.elapsed()))
+                .unwrap_or_default();
+            let live_strip_steps = live_ref.map(|a| a.tools.len()).unwrap_or(0);
+            let live_strip_model = live_ref
+                .and_then(|a| {
+                    a.config.iter().find(|c| c.id == "model").and_then(|c| {
+                        c.options
+                            .iter()
+                            .find(|o| o.value == c.current_value)
+                            .map(|o| config_label("model", o))
+                    })
+                })
+                .unwrap_or_default();
+            let strip_thinking = live_ref.is_some_and(|a| a.thinking_active);
+            let strip_color = if strip_thinking {
+                colors.purple
+            } else {
+                colors.brand
+            };
+            let mut telemetry = Vec::new();
+            if !live_strip_elapsed.is_empty() {
+                telemetry.push(live_strip_elapsed);
+            }
+            if live_strip_steps > 0 {
+                telemetry.push(format!("{live_strip_steps} ш."));
+            }
+            if !live_strip_model.is_empty() {
+                telemetry.push(live_strip_model);
+            }
+            let telemetry_text = telemetry.join(" · ");
+            Some(
+                div()
+                    .absolute()
+                    .bottom(px(14.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .px_6()
+                    .child(
+                        div()
+                            .id("floating-busy-pill")
+                            .occlude()
+                            .max_w(px(620.))
+                            .px_3p5()
+                            .py_1p5()
+                            .rounded_full()
+                            .bg(rgb(colors.elevated))
+                            .border_1()
+                            .border_color(rgb(strip_color))
+                            .shadow_xl()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(strip_color))
+                                    .child(spinner),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(colors.text))
+                                    .text_ellipsis()
+                                    .child(live_strip_phase),
+                            )
+                            .when(!telemetry_text.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(rgb(strip_color))
+                                        .child(telemetry_text),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child("Ctrl+L · Esc"),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
         let user_anchors: Vec<(usize, String)> = display_items
             .iter()
@@ -673,7 +859,14 @@ impl Shell {
             cx,
         );
 
-        let messages_area = if user_anchors.len() >= 2 {
+        let current_top_item = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let active_anchor_idx = user_anchors
+            .iter()
+            .enumerate()
+            .rfind(|(_, (item_idx, _))| *item_idx <= current_top_item)
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        let outline_rail: Option<AnyElement> = if user_anchors.len() >= 2 {
             let mut rail = div()
                 .absolute()
                 .top(px(24.))
@@ -685,6 +878,7 @@ impl Shell {
                 .justify_center()
                 .gap_1p5();
             for (anchor_idx, (item_idx, preview)) in user_anchors.into_iter().enumerate() {
+                let is_active = anchor_idx == active_anchor_idx;
                 let tip = if preview.is_empty() {
                     format!("Сообщение #{}", anchor_idx + 1)
                 } else {
@@ -693,10 +887,14 @@ impl Shell {
                 rail = rail.child(
                     div()
                         .id(SharedString::from(format!("outline-dot-{anchor_idx}")))
-                        .w(px(14.))
-                        .h(px(4.))
+                        .w(px(if is_active { 22. } else { 14. }))
+                        .h(px(if is_active { 5. } else { 4. }))
                         .rounded_full()
-                        .bg(rgb(colors.border))
+                        .bg(rgb(if is_active {
+                            colors.brand
+                        } else {
+                            colors.border
+                        }))
                         .cursor_pointer()
                         .hover(|s| s.w(px(22.)).bg(rgb(colors.brand)))
                         .tooltip(move |window, cx| {
@@ -711,18 +909,22 @@ impl Shell {
                         })),
                 );
             }
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(messages_el)
-                .child(rail)
-                .into_any_element()
+            Some(rail.into_any_element())
         } else {
-            messages_el
+            None
         };
+
+        let messages_area = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(messages_el)
+            .children(outline_rail)
+            .children(find_overlay)
+            .children(busy_pill)
+            .into_any_element();
 
         pane = pane.child(messages_area);
 
@@ -741,106 +943,9 @@ impl Shell {
             pane = pane.child(perms);
         }
 
-        if busy {
-            let live_ref = self.agents.get(&id);
-            let live_strip_phase = live_ref
-                .map(|a| a.phase.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Работает…")
-                .to_owned();
-            let live_strip_elapsed = live_ref
-                .and_then(|a| a.turn_started_at)
-                .map(|t| format_duration_short(t.elapsed()))
-                .unwrap_or_default();
-            let live_strip_steps = live_ref.map(|a| a.tools.len()).unwrap_or(0);
-            let live_strip_model = live_ref
-                .and_then(|a| {
-                    a.config.iter().find(|c| c.id == "model").and_then(|c| {
-                        c.options
-                            .iter()
-                            .find(|o| o.value == c.current_value)
-                            .map(|o| config_label("model", o))
-                    })
-                })
-                .unwrap_or_default();
-            let strip_thinking = live_ref.is_some_and(|a| a.thinking_active);
-            let strip_color = if strip_thinking {
-                colors.purple
-            } else {
-                colors.brand
-            };
-            let strip_bg = if strip_thinking {
-                colors.purple_bg
-            } else {
-                colors.brand_soft
-            };
-            let mut telemetry = Vec::new();
-            if !live_strip_elapsed.is_empty() {
-                telemetry.push(live_strip_elapsed);
-            }
-            if live_strip_steps > 0 {
-                telemetry.push(format!("{live_strip_steps} ш."));
-            }
-            if !live_strip_model.is_empty() {
-                telemetry.push(live_strip_model);
-            }
-            let telemetry_text = telemetry.join(" · ");
-            pane = pane.child(
-                div()
-                    .mx_6()
-                    .mt_1()
-                    .px_3()
-                    .py_1p5()
-                    .rounded_lg()
-                    .bg(rgb(strip_bg))
-                    .border_1()
-                    .border_color(rgb(strip_color))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(strip_color))
-                                    .child(spinner),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(colors.text))
-                                    .text_ellipsis()
-                                    .child(live_strip_phase),
-                            )
-                            .when(!telemetry_text.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(rgb(strip_color))
-                                        .child(telemetry_text),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(colors.muted))
-                            .child("Ctrl+L — в очередь · Esc — стоп"),
-                    ),
-            );
-        }
-
-        wrap_pane(pane.child(self.render_chat_bottom_bar(&chat, true, colors, cx)))
+        wrap_pane(pane.when(!zen, |p| {
+            p.child(self.render_chat_bottom_bar(&chat, true, colors, cx))
+        }))
     }
 }
 

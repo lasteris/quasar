@@ -8,6 +8,43 @@ use quasar::format::{
 };
 
 impl Shell {
+    pub(in crate::ui) fn collapse_old_turns(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let mut assistant_ids: Vec<String> = self
+            .workspace
+            .messages
+            .iter()
+            .filter(|m| {
+                m.chat_id == chat_id
+                    && m.role != "user"
+                    && m.role != "tool"
+                    && !matches!(m.status.as_str(), "pending" | "streaming")
+            })
+            .map(|m| m.id.clone())
+            .collect();
+        if assistant_ids.len() <= 2 {
+            return;
+        }
+        assistant_ids.truncate(assistant_ids.len() - 2);
+        for id in assistant_ids {
+            self.collapsed_turns.insert(id);
+        }
+        self.scroller.update(cx, |s, cx| s.remeasure(cx));
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn expand_all_turns(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let ids: std::collections::HashSet<String> = self
+            .workspace
+            .messages
+            .iter()
+            .filter(|m| m.chat_id == chat_id)
+            .map(|m| m.id.clone())
+            .collect();
+        self.collapsed_turns.retain(|id| !ids.contains(id));
+        self.scroller.update(cx, |s, cx| s.remeasure(cx));
+        cx.notify();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_messages(
         &mut self,
@@ -43,6 +80,8 @@ impl Shell {
         let collapsed_groups = self.collapsed_tool_groups.clone();
         let expanded_items = self.expanded_tool_items.clone();
         let expanded_thinking = self.expanded_thinking.clone();
+        let collapsed_turns = self.collapsed_turns.clone();
+        let display_items_for_chips = std::sync::Arc::clone(&display_items);
         let live_state = self.agents.get(id);
         let active_answer_id = live_state.and_then(|a| a.answer_id.clone());
         let live_phase = live_state
@@ -367,6 +406,11 @@ impl Shell {
                                         let open_folder = project_folder_for_tools.clone();
                                         let open_path = path.clone();
                                         let open_editor = editor_cmd_for_tools.clone();
+                                        let tool_file_owner = owner.clone();
+                                        let file_label = std::path::Path::new(&open_path)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| open_path.clone());
                                         headline = headline.child(
                                             div()
                                                 .id(SharedString::from(format!(
@@ -380,12 +424,36 @@ impl Shell {
                                                 .text_color(rgb(colors.cyan))
                                                 .hover(|s| s.underline())
                                                 .text_ellipsis()
-                                                .on_click(move |_, _, _| {
-                                                    workspace_tools::open_file_in_editor(
-                                                        &open_folder,
-                                                        &open_path,
-                                                        &open_editor,
-                                                    );
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "Клик — предпросмотр · Ctrl+клик — в IDE",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_click(move |event, window, cx| {
+                                                    let open_external = event.modifiers().control
+                                                        || event.modifiers().platform;
+                                                    let _ = tool_file_owner.update(cx, |this, cx| {
+                                                        if open_external {
+                                                            workspace_tools::open_file_in_editor(
+                                                                &open_folder,
+                                                                &open_path,
+                                                                &open_editor,
+                                                            );
+                                                            this.show_toast(
+                                                                format!(
+                                                                    "Открыт в IDE: {file_label}"
+                                                                ),
+                                                                false,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            this.open_file_preview(
+                                                                &open_path, None, window, cx,
+                                                            );
+                                                        }
+                                                    });
                                                 })
                                                 .child(path.clone()),
                                         );
@@ -578,6 +646,11 @@ impl Shell {
                         let is_live_answer = !user
                             && busy
                             && active_answer_id.as_deref() == Some(message.id.as_str());
+                        let can_collapse_turn = !user
+                            && !is_live_answer
+                            && !matches!(message.status.as_str(), "pending" | "streaming");
+                        let is_turn_collapsed =
+                            can_collapse_turn && collapsed_turns.contains(&message.id);
                         let status = match message.status.as_str() {
                             "pending" => " · ожидание",
                             "streaming" => " · отвечает",
@@ -626,6 +699,32 @@ impl Shell {
                         let action_chat_id = chat_id_for_msgs.clone();
                         let action_owner = owner.clone();
                         let mut actions = div().flex().items_center().gap_1();
+                        if can_collapse_turn {
+                            let col_id = message.id.clone();
+                            let col_owner = owner.clone();
+                            actions = actions.child(
+                                Button::new(SharedString::from(format!(
+                                    "collapse-turn-{}",
+                                    message.id
+                                )))
+                                .label(if is_turn_collapsed {
+                                    "Развернуть"
+                                } else {
+                                    "Свернуть"
+                                })
+                                .ghost()
+                                .small()
+                                .on_click(move |_, _, cx| {
+                                    let _ = col_owner.update(cx, |this, cx| {
+                                        if !this.collapsed_turns.remove(&col_id) {
+                                            this.collapsed_turns.insert(col_id.clone());
+                                        }
+                                        this.scroller.update(cx, |s, cx| s.remeasure(cx));
+                                        cx.notify();
+                                    });
+                                }),
+                            );
+                        }
                         if !busy {
                             let fork_owner = action_owner.clone();
                             let fork_chat = action_chat_id.clone();
@@ -702,7 +801,10 @@ impl Shell {
                                     });
                                 }),
                         );
+                        let msg_group = SharedString::from(format!("msg-group-{}", message.id));
+                        let keep_actions_visible = is_copied || is_turn_collapsed;
                         let mut msg_card = div()
+                            .group(msg_group.clone())
                             .w_full()
                             .max_w(px(860.))
                             .p_4()
@@ -772,8 +874,77 @@ impl Shell {
                                                 )
                                             }),
                                     )
-                                    .child(actions),
+                                    .child(actions.when(!keep_actions_visible, |el| {
+                                        el.opacity(0.0).group_hover(msg_group, |s| s.opacity(1.0))
+                                    })),
                             );
+                        if is_turn_collapsed {
+                            let preview_line = message
+                                .text
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("Ответ свёрнут")
+                                .to_owned();
+                            let mut compact_bits = Vec::new();
+                            if let Some(summary) = &turn_summary {
+                                compact_bits.push(format_duration_short(summary.duration));
+                                if summary.tool_count > 0 {
+                                    compact_bits.push(format!("{} ш.", summary.tool_count));
+                                }
+                            }
+                            let expand_id = message.id.clone();
+                            let expand_owner = owner.clone();
+                            msg_card = msg_card.child(
+                                div()
+                                    .id(SharedString::from(format!("collapsed-row-{}", message.id)))
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded_lg()
+                                    .bg(rgb(colors.panel))
+                                    .border_1()
+                                    .border_color(rgb(colors.border_subtle))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .hover(|s| s.border_color(rgb(colors.brand)))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = expand_owner.update(cx, |this, cx| {
+                                            this.collapsed_turns.remove(&expand_id);
+                                            this.scroller.update(cx, |s, cx| s.remeasure(cx));
+                                            cx.notify();
+                                        });
+                                    })
+                                    .when(!compact_bits.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(colors.green))
+                                                .child(compact_bits.join(" · ")),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(rgb(colors.muted))
+                                            .text_ellipsis()
+                                            .child(preview_line),
+                                    ),
+                            );
+                            return div()
+                                .w_full()
+                                .px_6()
+                                .py_1()
+                                .flex()
+                                .justify_center()
+                                .child(msg_card)
+                                .into_any_element();
+                        }
                         if let Some(thought) = thinking_for_msg
                             && !thought.trim().is_empty()
                         {
@@ -948,11 +1119,80 @@ impl Shell {
                             if let Some(model) = summary.model_label {
                                 parts.push(model);
                             }
+                            let mut touched_files: Vec<String> = Vec::new();
+                            if is_local_for_tools && summary.tool_count > 0 {
+                                let mut back = index;
+                                while back > 0 {
+                                    back -= 1;
+                                    match display_items_for_chips.get(back) {
+                                        Some(ChatDisplayItem::ToolGroup { tools, .. }) => {
+                                            for tool in tools {
+                                                if let Some(path) =
+                                                    parse_tool_message(&tool.text).file_path
+                                                    && !touched_files.contains(&path)
+                                                {
+                                                    touched_files.push(path);
+                                                }
+                                            }
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                            }
+                            let overflow_files = touched_files.len().saturating_sub(3);
+                            let shown_files: Vec<String> =
+                                touched_files.into_iter().take(3).collect();
                             let show_diff_btn =
                                 summary.tool_count > 0 && !project_folder_for_tools.is_empty();
                             let diff_folder = project_folder_for_tools.clone();
                             let diff_chat_id = chat_id_for_msgs.clone();
                             let diff_owner = owner.clone();
+                            let mut file_chips = div().flex().flex_wrap().items_center().gap_1();
+                            for (fi, fpath) in shown_files.into_iter().enumerate() {
+                                let short_name = std::path::Path::new(&fpath)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| fpath.clone());
+                                let chip_owner = owner.clone();
+                                let open_path = fpath.clone();
+                                file_chips = file_chips.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "turn-file-{}-{fi}",
+                                            message.id
+                                        )))
+                                        .px_2()
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .bg(rgb(colors.card))
+                                        .border_1()
+                                        .border_color(rgb(colors.border_subtle))
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(colors.cyan))
+                                        .hover(|s| s.border_color(rgb(colors.brand)))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = chip_owner.update(cx, |this, cx| {
+                                                this.open_file_preview(
+                                                    &open_path, None, window, cx,
+                                                );
+                                            });
+                                        })
+                                        .child(short_name),
+                                );
+                            }
+                            if overflow_files > 0 {
+                                file_chips = file_chips.child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .bg(rgb(colors.card))
+                                        .text_xs()
+                                        .text_color(rgb(colors.muted))
+                                        .child(format!("+{overflow_files}")),
+                                );
+                            }
                             msg_card = msg_card.child(
                                 div()
                                     .mt_3()
@@ -960,6 +1200,7 @@ impl Shell {
                                     .border_t_1()
                                     .border_color(rgb(colors.border_subtle))
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
@@ -967,6 +1208,7 @@ impl Shell {
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .gap_2()
                                             .child(
@@ -979,7 +1221,8 @@ impl Shell {
                                                 div()
                                                     .text_color(rgb(colors.muted))
                                                     .child(parts.join(" · ")),
-                                            ),
+                                            )
+                                            .child(file_chips),
                                     )
                                     .when(show_diff_btn, |row| {
                                         row.child(
@@ -1041,6 +1284,47 @@ impl Shell {
     }
 }
 
+fn make_link_handler(
+    owner: WeakEntity<Shell>,
+) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
+        if let Some((path, line)) = workspace_tools::parse_local_file_link(url.as_str()) {
+            let open_external = event.modifiers().control || event.modifiers().platform;
+            let file_label = std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            let _ = owner.update(cx, |this, cx| {
+                if open_external {
+                    let folder = this
+                        .workspace
+                        .selected_chat
+                        .as_ref()
+                        .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
+                        .and_then(|c| c.folders.first())
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    workspace_tools::open_file_at_line_in_editor(
+                        folder,
+                        &path,
+                        line,
+                        &this.workspace.settings.editor_command,
+                    );
+                    let msg = match line {
+                        Some(ln) => format!("Открыт в IDE: {file_label}:{ln}"),
+                        None => format!("Открыт в IDE: {file_label}"),
+                    };
+                    this.show_toast(msg, false, window, cx);
+                } else {
+                    this.open_file_preview(&path, line, window, cx);
+                }
+            });
+        } else {
+            cx.open_url(url.as_str());
+        }
+    }
+}
+
 pub(super) fn render_markdown_with_code_copy(
     id_prefix: &str,
     text: &str,
@@ -1055,10 +1339,10 @@ pub(super) fn render_markdown_with_code_copy(
         return div()
             .text_size(font_size)
             .line_height(relative(line_height_rel))
-            .child(TextView::markdown(
-                SharedString::from(id_prefix.to_owned()),
-                text.to_owned(),
-            ))
+            .child(
+                TextView::markdown(SharedString::from(id_prefix.to_owned()), text.to_owned())
+                    .on_link_click(make_link_handler(owner)),
+            )
             .into_any_element();
     }
 
@@ -1070,10 +1354,13 @@ pub(super) fn render_markdown_with_code_copy(
                     div()
                         .text_size(font_size)
                         .line_height(relative(line_height_rel))
-                        .child(TextView::markdown(
-                            SharedString::from(format!("{id_prefix}-txt-{seg_idx}")),
-                            md,
-                        )),
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("{id_prefix}-txt-{seg_idx}")),
+                                md,
+                            )
+                            .on_link_click(make_link_handler(owner.clone())),
+                        ),
                 );
             }
             MarkdownSegment::CodeBlock { language, code } => {
