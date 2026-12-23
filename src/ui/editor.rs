@@ -793,8 +793,13 @@ impl Shell {
                     .occlude()
                     .w(px(580.))
                     .max_h(relative(0.94))
-                    .rounded_xl()
-                    .bg(rgb(colors.panel))
+                    .overflow_hidden()
+                    .rounded_2xl()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(colors.elevated), 0.0),
+                        linear_color_stop(rgb(colors.card), 1.0),
+                    ))
                     .border_1()
                     .border_color(rgb(colors.border))
                     .shadow_2xl()

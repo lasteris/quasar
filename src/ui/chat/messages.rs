@@ -948,27 +948,78 @@ impl Shell {
                             if let Some(model) = summary.model_label {
                                 parts.push(model);
                             }
+                            let show_diff_btn =
+                                summary.tool_count > 0 && !project_folder_for_tools.is_empty();
+                            let diff_folder = project_folder_for_tools.clone();
+                            let diff_chat_id = chat_id_for_msgs.clone();
+                            let diff_owner = owner.clone();
                             msg_card = msg_card.child(
                                 div()
                                     .mt_3()
                                     .pt_2()
                                     .border_t_1()
-                                    .border_color(rgb(colors.border))
+                                    .border_color(rgb(colors.border_subtle))
                                     .flex()
                                     .items_center()
+                                    .justify_between()
                                     .gap_2()
                                     .text_xs()
                                     .child(
                                         div()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(color))
-                                            .child(glyph),
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(color))
+                                                    .child(glyph),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(colors.muted))
+                                                    .child(parts.join(" · ")),
+                                            ),
                                     )
-                                    .child(
-                                        div()
-                                            .text_color(rgb(colors.muted))
-                                            .child(parts.join(" · ")),
-                                    ),
+                                    .when(show_diff_btn, |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "turn-diff-{}",
+                                                    message.id
+                                                )))
+                                                .px_2()
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(rgb(colors.card))
+                                                .border_1()
+                                                .border_color(rgb(colors.border_subtle))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(colors.muted))
+                                                .hover(|s| {
+                                                    s.border_color(rgb(colors.brand))
+                                                        .text_color(rgb(colors.text))
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = diff_owner.update(cx, |this, cx| {
+                                                        let host = this
+                                                            .workspace
+                                                            .chats
+                                                            .iter()
+                                                            .find(|c| c.id == diff_chat_id)
+                                                            .and_then(|c| c.ssh_host.clone());
+                                                        this.open_git_diff(
+                                                            diff_folder.clone(),
+                                                            host,
+                                                            cx,
+                                                        );
+                                                    });
+                                                })
+                                                .child("Diff →"),
+                                        )
+                                    }),
                             );
                         }
                         div()

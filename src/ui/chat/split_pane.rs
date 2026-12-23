@@ -96,11 +96,10 @@ impl Shell {
                         list = list.child(
                             div()
                                 .px_3()
-                                .py_2()
+                                .py_1p5()
                                 .rounded_lg()
-                                .bg(rgb(colors.panel))
                                 .border_1()
-                                .border_color(rgb(colors.border))
+                                .border_color(rgb(colors.border_subtle))
                                 .text_xs()
                                 .text_color(rgb(colors.muted))
                                 .child(format!("⚙ {} действий · {last}", tools.len())),
@@ -208,12 +207,12 @@ impl Shell {
             .child(
                 div()
                     .id("split-resize-handle")
-                    .w(px(5.))
+                    .w(px(3.))
                     .h_full()
                     .cursor_col_resize()
                     .border_l_1()
-                    .border_color(rgb(colors.border))
-                    .hover(|s| s.bg(rgb(colors.accent)))
+                    .border_color(rgb(colors.border_subtle))
+                    .hover(|s| s.border_color(rgb(colors.brand)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -231,10 +230,12 @@ impl Shell {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(48.))
+                            .h(px(50.))
+                            .flex_shrink_0()
                             .px_4()
+                            .bg(rgb(colors.panel))
                             .border_b_1()
-                            .border_color(rgb(colors.border))
+                            .border_color(rgb(colors.border_subtle))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -262,27 +263,80 @@ impl Shell {
                                                 .bg(rgb(colors.accent)),
                                         )
                                     })
-                                    .child(
+                                    .child({
+                                        let split_owner = cx.entity().downgrade();
+                                        let current_main = self.workspace.selected_chat.clone();
+                                        let current_split = split_id.clone();
+                                        let candidates: Vec<(String, String, String)> = self
+                                            .workspace
+                                            .chats
+                                            .iter()
+                                            .filter(|c| {
+                                                !c.archived
+                                                    && current_main.as_deref() != Some(c.id.as_str())
+                                            })
+                                            .map(|c| {
+                                                let proj = self
+                                                    .workspace
+                                                    .projects
+                                                    .iter()
+                                                    .find(|p| p.id == c.project_id)
+                                                    .map(|p| p.name.clone())
+                                                    .unwrap_or_default();
+                                                (c.id.clone(), c.title.clone(), proj)
+                                            })
+                                            .collect();
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .flex()
                                             .flex_col()
                                             .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_ellipsis()
-                                                    .child(chat.title),
+                                                Button::new("split-switch-chat")
+                                                    .label(chat.title)
+                                                    .icon(gpui_kit::assets::IconName::ChevronDown)
+                                                    .ghost()
+                                                    .small()
+                                                    .dropdown_menu(move |mut menu, _, _| {
+                                                        for (cid, ctitle, cproj) in &candidates {
+                                                            let o = split_owner.clone();
+                                                            let target = cid.clone();
+                                                            let label = if cproj.is_empty() {
+                                                                ctitle.clone()
+                                                            } else {
+                                                                format!("{cproj} · {ctitle}")
+                                                            };
+                                                            menu = menu.item(
+                                                                PopupMenuItem::new(label)
+                                                                    .checked(cid == &current_split)
+                                                                    .on_click(move |_, _, cx| {
+                                                                        let _ = o.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.set_split_chat(
+                                                                                    Some(
+                                                                                        target
+                                                                                            .clone(),
+                                                                                    ),
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }),
+                                                            );
+                                                        }
+                                                        menu
+                                                    }),
                                             )
                                             .child(
                                                 div()
+                                                    .px_2()
                                                     .text_xs()
                                                     .text_color(rgb(colors.muted))
                                                     .text_ellipsis()
                                                     .child(project_name),
-                                            ),
-                                    ),
+                                            )
+                                    }),
                             )
                             .child(
                                 div()

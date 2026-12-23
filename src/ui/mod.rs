@@ -80,6 +80,7 @@ pub struct Shell {
     dirty: bool,
     last_save: Instant,
     error: Option<String>,
+    toast: Option<(String, bool, Instant)>,
     storage_failed: bool,
     composer: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -296,6 +297,7 @@ impl Shell {
             dirty: false,
             last_save: Instant::now(),
             error: None,
+            toast: None,
             storage_failed: false,
             composer,
             search,
@@ -1372,8 +1374,16 @@ impl Shell {
         if let Some(rx) = &self.export_rx
             && let Ok(result) = rx.try_recv()
         {
-            if let Err(err) = result {
-                self.error = Some(err);
+            match result {
+                Ok(msg) => {
+                    let label = if msg.trim().is_empty() {
+                        "Чат экспортирован в Markdown".into()
+                    } else {
+                        msg
+                    };
+                    self.show_toast(label, false, window, cx);
+                }
+                Err(err) => self.error = Some(err),
             }
             self.export_rx = None;
             ui_changed = true;
@@ -1505,6 +1515,111 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    pub(in crate::ui) fn show_toast(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let created = Instant::now();
+        self.toast = Some((message.into(), is_error, created));
+        if !is_error {
+            let executor = cx.background_executor().clone();
+            cx.spawn_in(window, async move |this, cx| {
+                executor.timer(Duration::from_millis(2800)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.toast.as_ref().is_some_and(|(_, _, at)| *at == created) {
+                        this.toast = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn render_toast(&self, colors: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (msg, is_error) = if let Some(err) = &self.error {
+            (err.clone(), true)
+        } else if let Some((msg, is_err, _)) = &self.toast {
+            (msg.clone(), *is_err)
+        } else {
+            return None;
+        };
+        let accent = if is_error {
+            colors.error_text
+        } else {
+            colors.green
+        };
+        let bg = if is_error {
+            colors.error_bg
+        } else {
+            colors.elevated
+        };
+        Some(
+            div()
+                .id("floating-toast")
+                .occlude()
+                .absolute()
+                .top(px(62.))
+                .right(px(20.))
+                .max_w(px(420.))
+                .px_3p5()
+                .py_2()
+                .rounded_xl()
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(if is_error {
+                    colors.error_text
+                } else {
+                    colors.border
+                }))
+                .shadow_xl()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(rgb(accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if is_error {
+                            colors.error_text
+                        } else {
+                            colors.text
+                        }))
+                        .child(msg),
+                )
+                .child(
+                    Button::new("dismiss-toast")
+                        .label("×")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            this.toast = None;
+                            cx.notify();
+                        })),
+                )
+                .with_animation(
+                    "toast-enter",
+                    Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta).mt(px((1.0 - delta) * 6.0)),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn answer_pending_permission(
@@ -1669,6 +1784,7 @@ impl Render for Shell {
             .when(self.palette_open, |view| {
                 view.child(self.render_palette(window, cx))
             })
+            .children(self.render_toast(colors, cx))
     }
 }
 

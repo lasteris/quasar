@@ -395,6 +395,7 @@ impl Shell {
                     .and_then(|a| a.executable_path.clone())
                     .unwrap_or_else(|| self.local_agy.to_string_lossy().into());
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
+                self.show_toast("Путь к agy скопирован", false, window, cx);
             }
             PaletteAction::SetConfig {
                 chat_id,
@@ -614,6 +615,43 @@ impl Shell {
                     ),
             )
             .into_any_element()
+    }
+
+    fn step_user_message(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.workspace.selected_chat.is_none() {
+            return false;
+        }
+        let items = self.selected_display_items();
+        let indices: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| match item {
+                ChatDisplayItem::Message(m) if m.role == "user" => Some(idx),
+                _ => None,
+            })
+            .collect();
+        if indices.is_empty() {
+            return false;
+        }
+        let current_top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let target = if forward {
+            indices
+                .iter()
+                .copied()
+                .find(|&idx| idx > current_top)
+                .unwrap_or(*indices.last().unwrap_or(&0))
+        } else {
+            indices
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| idx < current_top)
+                .unwrap_or(*indices.first().unwrap_or(&0))
+        };
+        self.scroller
+            .update(cx, |s, cx| s.scroll_to_item(target, cx));
+        cx.notify();
+        true
     }
 
     pub(super) fn jump_to_attention_chat(
@@ -917,6 +955,8 @@ impl Shell {
                 "a" if self.jump_to_attention_chat(window, cx) => return,
                 "y" if self.answer_pending_permission(true, cx) => return,
                 "n" if self.answer_pending_permission(false, cx) => return,
+                "up" if self.step_user_message(false, cx) => return,
+                "down" if self.step_user_message(true, cx) => return,
                 _ => {}
             }
         }

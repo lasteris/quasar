@@ -693,11 +693,15 @@ impl Shell {
                     .max_h_full()
                     .overflow_hidden()
                     .p_5()
-                    .rounded_xl()
-                    .bg(rgb(colors.panel))
+                    .rounded_2xl()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(colors.elevated), 0.0),
+                        linear_color_stop(rgb(colors.card), 1.0),
+                    ))
                     .border_1()
                     .border_color(rgb(colors.border))
-                    .shadow_lg()
+                    .shadow_2xl()
                     .flex()
                     .flex_col()
                     .gap_3()

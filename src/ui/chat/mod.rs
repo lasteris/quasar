@@ -542,26 +542,6 @@ impl Shell {
                     ),
             );
 
-        if let Some(error) = &self.error {
-            pane =
-                pane.child(
-                    div()
-                        .px_5()
-                        .py_3()
-                        .bg(rgb(colors.error_bg))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().flex_1().child(error.clone()))
-                        .child(Button::new("dismiss-error").label("×").ghost().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            }),
-                        )),
-                );
-        }
-
         let (Some(chat), Some(display_items), Some(meta)) = (chat, display_items, chat_meta) else {
             return pane
                 .child(self.render_workspace_overview(colors, cx))
@@ -661,7 +641,27 @@ impl Shell {
             );
         }
 
-        pane = pane.child(self.render_messages(
+        let user_anchors: Vec<(usize, String)> = display_items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| match item {
+                ChatDisplayItem::Message(m) if m.role == "user" => {
+                    let preview: String = m
+                        .text
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(64)
+                        .collect();
+                    Some((idx, preview))
+                }
+                _ => None,
+            })
+            .collect();
+
+        let messages_el = self.render_messages(
             &id,
             display_items,
             &first_folder,
@@ -671,7 +671,60 @@ impl Shell {
             spinner,
             colors,
             cx,
-        ));
+        );
+
+        let messages_area = if user_anchors.len() >= 2 {
+            let mut rail = div()
+                .absolute()
+                .top(px(24.))
+                .bottom(px(24.))
+                .right(px(12.))
+                .flex()
+                .flex_col()
+                .items_end()
+                .justify_center()
+                .gap_1p5();
+            for (anchor_idx, (item_idx, preview)) in user_anchors.into_iter().enumerate() {
+                let tip = if preview.is_empty() {
+                    format!("Сообщение #{}", anchor_idx + 1)
+                } else {
+                    preview
+                };
+                rail = rail.child(
+                    div()
+                        .id(SharedString::from(format!("outline-dot-{anchor_idx}")))
+                        .w(px(14.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(colors.border))
+                        .cursor_pointer()
+                        .hover(|s| s.w(px(22.)).bg(rgb(colors.brand)))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scroller.update(cx, |s, cx| {
+                                s.scroll_to_item(item_idx, cx);
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(messages_el)
+                .child(rail)
+                .into_any_element()
+        } else {
+            messages_el
+        };
+
+        pane = pane.child(messages_area);
 
         let permission_cards = self.render_permissions(&id, colors, cx);
         if !permission_cards.is_empty() {
@@ -689,20 +742,28 @@ impl Shell {
         }
 
         if busy {
-            let live_strip_phase = self
-                .agents
-                .get(&id)
+            let live_ref = self.agents.get(&id);
+            let live_strip_phase = live_ref
                 .map(|a| a.phase.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Работает…")
                 .to_owned();
-            let live_strip_elapsed = self
-                .agents
-                .get(&id)
+            let live_strip_elapsed = live_ref
                 .and_then(|a| a.turn_started_at)
                 .map(|t| format_duration_short(t.elapsed()))
                 .unwrap_or_default();
-            let strip_thinking = self.agents.get(&id).is_some_and(|a| a.thinking_active);
+            let live_strip_steps = live_ref.map(|a| a.tools.len()).unwrap_or(0);
+            let live_strip_model = live_ref
+                .and_then(|a| {
+                    a.config.iter().find(|c| c.id == "model").and_then(|c| {
+                        c.options
+                            .iter()
+                            .find(|o| o.value == c.current_value)
+                            .map(|o| config_label("model", o))
+                    })
+                })
+                .unwrap_or_default();
+            let strip_thinking = live_ref.is_some_and(|a| a.thinking_active);
             let strip_color = if strip_thinking {
                 colors.purple
             } else {
@@ -713,6 +774,17 @@ impl Shell {
             } else {
                 colors.brand_soft
             };
+            let mut telemetry = Vec::new();
+            if !live_strip_elapsed.is_empty() {
+                telemetry.push(live_strip_elapsed);
+            }
+            if live_strip_steps > 0 {
+                telemetry.push(format!("{live_strip_steps} ш."));
+            }
+            if !live_strip_model.is_empty() {
+                telemetry.push(live_strip_model);
+            }
+            let telemetry_text = telemetry.join(" · ");
             pane = pane.child(
                 div()
                     .mx_6()
@@ -748,20 +820,22 @@ impl Shell {
                                     .text_ellipsis()
                                     .child(live_strip_phase),
                             )
-                            .when(!live_strip_elapsed.is_empty(), |row| {
+                            .when(!telemetry_text.is_empty(), |row| {
                                 row.child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_xs()
                                         .text_color(rgb(strip_color))
-                                        .child(live_strip_elapsed),
+                                        .child(telemetry_text),
                                 )
                             }),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(rgb(colors.muted))
-                            .child("Esc — остановить"),
+                            .child("Ctrl+L — в очередь · Esc — стоп"),
                     ),
             );
         }

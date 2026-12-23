@@ -22,7 +22,13 @@ impl Shell {
             let mut buttons = div().flex().flex_wrap().gap_2();
             for option in &permission.options {
                 let option_id = option.id.clone();
-                let label = option.name.clone();
+                let label = if option.is_primary {
+                    format!("{}  (Alt+Y)", option.name)
+                } else if option.id == "reject_once" {
+                    format!("{}  (Alt+N)", option.name)
+                } else {
+                    option.name.clone()
+                };
                 let request = permission.id.clone();
                 let chat_id = id.to_owned();
                 let mut button = Button::new(SharedString::from(format!(
@@ -71,10 +77,10 @@ impl Shell {
                 .mx_6()
                 .my_2()
                 .p_4()
-                .rounded_lg()
+                .rounded_2xl()
                 .border_1()
                 .border_color(rgb(colors.warning))
-                .bg(rgb(colors.panel))
+                .bg(rgb(colors.amber_bg))
                 .flex()
                 .flex_col()
                 .gap_3()

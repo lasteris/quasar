@@ -460,24 +460,38 @@ impl Shell {
             );
 
         div()
+            .id("quota-backdrop")
             .occlude()
             .absolute()
             .inset_0()
-            .bg(rgba(0x000000a0))
+            .bg(rgba(0x00000099))
             .flex()
             .items_center()
             .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.quota.open = false;
+                cx.notify();
+            }))
             .child(
                 div()
+                    .id("quota-dialog")
+                    .occlude()
                     .w(px(560.))
                     .max_h(relative(0.92))
-                    .rounded_xl()
-                    .bg(rgb(colors.panel))
+                    .overflow_hidden()
+                    .rounded_2xl()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(colors.elevated), 0.0),
+                        linear_color_stop(rgb(colors.card), 1.0),
+                    ))
                     .border_1()
                     .border_color(rgb(colors.border))
                     .shadow_2xl()
                     .flex()
                     .flex_col()
+                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .id("quota-scroll")
@@ -485,7 +499,12 @@ impl Shell {
                             .overflow_y_scroll()
                             .child(body),
                     )
-                    .child(footer),
+                    .child(footer)
+                    .with_animation(
+                        "quota-enter",
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(0.35 + 0.65 * delta),
+                    ),
             )
             .into_any_element()
     }

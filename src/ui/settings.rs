@@ -886,8 +886,12 @@ impl Shell {
                     .h(px(640.))
                     .max_h(relative(0.9))
                     .overflow_hidden()
-                    .rounded_xl()
-                    .bg(rgb(colors.panel))
+                    .rounded_2xl()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(colors.elevated), 0.0),
+                        linear_color_stop(rgb(colors.card), 1.0),
+                    ))
                     .border_1()
                     .border_color(rgb(colors.border))
                     .shadow_2xl()
@@ -898,8 +902,9 @@ impl Shell {
                         div()
                             .px_5()
                             .py_3p5()
+                            .bg(rgb(colors.panel))
                             .border_b_1()
-                            .border_color(rgb(colors.border))
+                            .border_color(rgb(colors.border_subtle))
                             .flex()
                             .items_center()
                             .justify_between()

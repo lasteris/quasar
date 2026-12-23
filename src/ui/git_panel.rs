@@ -14,6 +14,15 @@ pub(super) enum GitPanelTab {
     History,
 }
 
+struct FileRowArgs<'a> {
+    id_prefix: &'static str,
+    idx: usize,
+    file: &'a GitChangedFile,
+    is_staged_section: bool,
+    is_selected: bool,
+    confirming_discard: bool,
+}
+
 pub(super) struct GitDiffPanel {
     pub open: bool,
     pub expanded: bool,
@@ -339,15 +348,18 @@ impl Shell {
 
     fn render_file_row(
         &self,
-        id_prefix: &'static str,
-        idx: usize,
-        file: &GitChangedFile,
-        is_staged_section: bool,
-        is_selected: bool,
-        confirming_discard: bool,
+        args: FileRowArgs<'_>,
         colors: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let FileRowArgs {
+            id_prefix,
+            idx,
+            file,
+            is_staged_section,
+            is_selected,
+            confirming_discard,
+        } = args;
         let path = file.path.clone();
         let (file_name, parent_dir) = split_file_path(&file.path);
         let badge = if is_staged_section {
@@ -872,10 +884,18 @@ impl Shell {
                     for (idx, file) in staged_files.iter().enumerate() {
                         let is_sel = selected_file.as_deref() == Some(file.path.as_str())
                             && scope == GitDiffScope::Staged;
-                        list =
-                            list.child(self.render_file_row(
-                                "staged", idx, file, true, is_sel, false, colors, cx,
-                            ));
+                        list = list.child(self.render_file_row(
+                            FileRowArgs {
+                                id_prefix: "staged",
+                                idx,
+                                file,
+                                is_staged_section: true,
+                                is_selected: is_sel,
+                                confirming_discard: false,
+                            },
+                            colors,
+                            cx,
+                        ));
                     }
                 }
 
@@ -910,7 +930,16 @@ impl Shell {
                         let confirming =
                             self.git_panel.confirm_discard.as_deref() == Some(file.path.as_str());
                         list = list.child(self.render_file_row(
-                            "unstaged", idx, file, false, is_sel, confirming, colors, cx,
+                            FileRowArgs {
+                                id_prefix: "unstaged",
+                                idx,
+                                file,
+                                is_staged_section: false,
+                                is_selected: is_sel,
+                                confirming_discard: confirming,
+                            },
+                            colors,
+                            cx,
                         ));
                     }
                 }
@@ -1153,15 +1182,20 @@ impl Shell {
 
         let mut dialog = div()
             .id("git-panel-dialog")
+            .occlude()
             .w_full()
             .h_full()
             .when(!expanded, |d| d.max_w(px(1360.)).max_h(px(860.)))
             .p_4()
-            .rounded_xl()
-            .bg(rgb(colors.panel))
+            .rounded_2xl()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgb(colors.elevated), 0.0),
+                linear_color_stop(rgb(colors.card), 1.0),
+            ))
             .border_1()
             .border_color(rgb(colors.border))
-            .shadow_lg()
+            .shadow_2xl()
             .flex()
             .flex_col()
             .gap_3()
@@ -1527,14 +1561,16 @@ impl Shell {
 
         div()
             .id("git-panel-backdrop")
+            .occlude()
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000088))
+            .bg(rgba(0x00000099))
             .flex()
             .items_center()
             .justify_center()
             .when(expanded, |d| d.p_2())
             .when(!expanded, |d| d.p_6())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.git_panel.open = false;
                 cx.notify();
