@@ -146,9 +146,11 @@ impl Shell {
                         let is_active_find = active_find_index == Some(index);
                         let toggle_id = group_id.clone();
                         let toggle_owner = owner.clone();
+                        let calm_done =
+                            !active && !failed && !expanded && !is_find_match && !is_active_find;
                         let mut card = div()
                             .w_full()
-                            .max_w(px(900.))
+                            .max_w(px(940.))
                             .rounded_xl()
                             .border_1()
                             .border_color(rgb(if is_active_find {
@@ -157,10 +159,13 @@ impl Shell {
                                 colors.warning
                             } else if failed {
                                 colors.error_text
+                            } else if calm_done {
+                                colors.border_subtle
                             } else {
                                 colors.border
                             }))
-                            .bg(rgb(colors.panel))
+                            .when(!calm_done, |s| s.bg(rgb(colors.panel)))
+                            .when(calm_done, |s| s.hover(|h| h.bg(rgb(colors.card))))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("tool-group-{group_id}")))
@@ -699,7 +704,7 @@ impl Shell {
                         );
                         let mut msg_card = div()
                             .w_full()
-                            .max_w(px(900.))
+                            .max_w(px(860.))
                             .p_4()
                             .rounded_xl()
                             .border_l_2()
@@ -995,9 +1000,7 @@ pub(super) fn render_markdown_with_code_copy(
     line_height_rel: f32,
 ) -> AnyElement {
     let segments = split_markdown_code_blocks(text);
-    if segments.len() <= 1
-        && matches!(segments.first(), None | Some(MarkdownSegment::Text(_)))
-    {
+    if segments.len() <= 1 && matches!(segments.first(), None | Some(MarkdownSegment::Text(_))) {
         return div()
             .text_size(font_size)
             .line_height(relative(line_height_rel))

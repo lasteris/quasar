@@ -85,6 +85,12 @@ impl Shell {
                 .placeholder("Стартовая инструкция / черновик для новых чатов")
                 .default_value(starter_prompt)
         });
+        cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                this.save_editor(window, cx);
+            }
+        })
+        .detach();
         name.update(cx, |state, cx| state.focus(window, cx));
         self.editor = Some(Editor {
             kind,
@@ -772,6 +778,7 @@ impl Shell {
                     ),
             );
         div()
+            .id("editor-backdrop")
             .occlude()
             .absolute()
             .inset_0()
@@ -779,8 +786,11 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .id("editor-dialog")
+                    .occlude()
                     .w(px(580.))
                     .max_h(relative(0.94))
                     .rounded_xl()

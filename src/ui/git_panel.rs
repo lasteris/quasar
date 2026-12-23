@@ -56,8 +56,7 @@ impl GitDiffPanel {
             selected_commit: None,
             diff: String::new(),
             parsed_diff: Vec::new(),
-            filter_input: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Фильтр файлов…")),
+            filter_input: cx.new(|cx| InputState::new(window, cx).placeholder("Фильтр файлов…")),
             commit_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Сообщение коммита…")),
             confirm_discard: None,
@@ -211,7 +210,13 @@ impl Shell {
         if self.git_panel.folder.is_empty() || self.git_panel.loading || self.git_panel.committing {
             return;
         }
-        let message = self.git_panel.commit_input.read(cx).value().trim().to_owned();
+        let message = self
+            .git_panel
+            .commit_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
         if message.is_empty() {
             self.git_panel.error = Some("Введите сообщение коммита".into());
             cx.notify();
@@ -425,7 +430,11 @@ impl Shell {
                     .gap_1()
                     .text_size(px(10.))
                     .when(added > 0, |d| {
-                        d.child(div().text_color(rgb(colors.green)).child(format!("+{added}")))
+                        d.child(
+                            div()
+                                .text_color(rgb(colors.green))
+                                .child(format!("+{added}")),
+                        )
                     })
                     .when(removed > 0, |d| {
                         d.child(
@@ -475,7 +484,11 @@ impl Shell {
                     )
                     .child(
                         Button::new(SharedString::from(format!("git-discard-{idx}")))
-                            .label(if confirming_discard { "Точно?" } else { "↶" })
+                            .label(if confirming_discard {
+                                "Точно?"
+                            } else {
+                                "↶"
+                            })
                             .ghost()
                             .xsmall()
                             .text_color(rgb(if confirming_discard {
@@ -510,11 +523,7 @@ impl Shell {
         row.into_any_element()
     }
 
-    fn render_native_diff(
-        &self,
-        colors: Palette,
-        mono_font: SharedString,
-    ) -> AnyElement {
+    fn render_native_diff(&self, colors: Palette, mono_font: SharedString) -> AnyElement {
         const MAX_RENDER_LINES: usize = 1500;
         let total_lines: usize = self
             .git_panel
@@ -523,11 +532,7 @@ impl Shell {
             .map(|s| s.lines.len())
             .sum();
 
-        let mut container = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .font_family(mono_font);
+        let mut container = div().flex().flex_col().gap_3().font_family(mono_font);
 
         let mut rendered = 0usize;
         for (sec_idx, section) in self.git_panel.parsed_diff.iter().enumerate() {
@@ -735,7 +740,13 @@ impl Shell {
             .value()
             .trim()
             .to_lowercase();
-        let commit_msg_non_empty = !self.git_panel.commit_input.read(cx).value().trim().is_empty();
+        let commit_msg_non_empty = !self
+            .git_panel
+            .commit_input
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
 
         let total_added: usize = self.git_panel.files.iter().map(|f| f.added).sum();
         let total_removed: usize = self.git_panel.files.iter().map(|f| f.removed).sum();
@@ -759,7 +770,12 @@ impl Shell {
             })
             .cloned()
             .collect();
-        let total_staged_count = self.git_panel.files.iter().filter(|f| f.is_staged()).count();
+        let total_staged_count = self
+            .git_panel
+            .files
+            .iter()
+            .filter(|f| f.is_staged())
+            .count();
         let total_unstaged_count = self
             .git_panel
             .files
@@ -769,64 +785,64 @@ impl Shell {
 
         let left_column: AnyElement = match tab {
             GitPanelTab::Changes => {
-                let mut list = div()
-                    .id("git-files-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("git-file-all")
-                            .px_2()
-                            .py_1p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .when(selected_file.is_none(), |s| {
-                                s.bg(rgb(colors.selected)).font_weight(FontWeight::MEDIUM)
-                            })
-                            .hover(|s| s.bg(rgb(colors.card)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.git_panel.selected_file = None;
-                                this.git_panel.scope = GitDiffScope::All;
-                                this.git_panel.confirm_discard = None;
-                                this.refresh_git_diff(cx);
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .child(format!("Все изменения ({})", self.git_panel.files.len())),
-                            )
-                            .when(total_added > 0 || total_removed > 0, |row| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_size(px(10.))
-                                        .when(total_added > 0, |d| {
-                                            d.child(
-                                                div()
-                                                    .text_color(rgb(colors.green))
-                                                    .child(format!("+{total_added}")),
-                                            )
-                                        })
-                                        .when(total_removed > 0, |d| {
-                                            d.child(
-                                                div()
-                                                    .text_color(rgb(colors.error_text))
-                                                    .child(format!("-{total_removed}")),
-                                            )
-                                        }),
-                                )
-                            }),
-                    );
+                let mut list =
+                    div()
+                        .id("git-files-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("git-file-all")
+                                .px_2()
+                                .py_1p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .when(selected_file.is_none(), |s| {
+                                    s.bg(rgb(colors.selected)).font_weight(FontWeight::MEDIUM)
+                                })
+                                .hover(|s| s.bg(rgb(colors.card)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.git_panel.selected_file = None;
+                                    this.git_panel.scope = GitDiffScope::All;
+                                    this.git_panel.confirm_discard = None;
+                                    this.refresh_git_diff(cx);
+                                }))
+                                .child(div().text_xs().child(format!(
+                                    "Все изменения ({})",
+                                    self.git_panel.files.len()
+                                )))
+                                .when(total_added > 0 || total_removed > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(px(10.))
+                                            .when(total_added > 0, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_color(rgb(colors.green))
+                                                        .child(format!("+{total_added}")),
+                                                )
+                                            })
+                                            .when(total_removed > 0, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_color(rgb(colors.error_text))
+                                                        .child(format!("-{total_removed}")),
+                                                )
+                                            }),
+                                    )
+                                }),
+                        );
 
                 if !staged_files.is_empty() || total_staged_count > 0 {
                     list = list.child(
@@ -856,9 +872,10 @@ impl Shell {
                     for (idx, file) in staged_files.iter().enumerate() {
                         let is_sel = selected_file.as_deref() == Some(file.path.as_str())
                             && scope == GitDiffScope::Staged;
-                        list = list.child(self.render_file_row(
-                            "staged", idx, file, true, is_sel, false, colors, cx,
-                        ));
+                        list =
+                            list.child(self.render_file_row(
+                                "staged", idx, file, true, is_sel, false, colors, cx,
+                            ));
                     }
                 }
 
@@ -1051,16 +1068,9 @@ impl Shell {
                                             .text_color(rgb(colors.cyan))
                                             .child(commit.hash),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_ellipsis()
-                                            .child(format!(
-                                                "{} · {}",
-                                                commit.author, commit.relative_date
-                                            )),
-                                    ),
+                                    .child(div().flex_1().min_w_0().text_ellipsis().child(
+                                        format!("{} · {}", commit.author, commit.relative_date),
+                                    )),
                             ),
                     );
                 }

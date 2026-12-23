@@ -1,11 +1,84 @@
-use super::version_badge;
 use crate::ui::*;
 use gpui_kit::assets::IconName;
 use quasar::{cli::ConfigOption, model::Chat};
 
+pub(super) fn render_keycap(key: &'static str, label: &'static str, colors: Palette) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .px_1p5()
+                .py(px(1.))
+                .rounded_sm()
+                .bg(rgb(colors.bg))
+                .border_1()
+                .border_color(rgb(colors.border))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(colors.text))
+                .child(key),
+        )
+        .child(div().text_xs().text_color(rgb(colors.muted)).child(label))
+        .into_any_element()
+}
+
+struct ComposerParts {
+    queue_box: Option<AnyElement>,
+    slash_popup: Option<AnyElement>,
+    mention_popup: Option<AnyElement>,
+    input_card: AnyElement,
+}
+
 impl Shell {
-    pub(super) fn render_composer(
+    pub(in crate::ui) fn open_composer_popup(
         &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.selected_chat.is_none() {
+            return;
+        }
+        self.composer_popup_open = true;
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn open_composer_popup_with(
+        &mut self,
+        prefill: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat_id) = self.workspace.selected_chat.clone() else {
+            return;
+        };
+        self.composer_popup_open = true;
+        self.composer.update(cx, |state, cx| {
+            state.set_value(prefill.to_owned(), window, cx);
+            state.focus(window, cx);
+        });
+        if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == chat_id) {
+            chat.draft = prefill.to_owned();
+        }
+        self.dirty = true;
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn close_composer_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer_popup_open = false;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_chat_config_bar(
+        &self,
         chat: &Chat,
         colors: Palette,
         cx: &mut Context<Self>,
@@ -20,23 +93,9 @@ impl Shell {
             .get(&id)
             .map(|a| a.config.clone())
             .unwrap_or_default();
-        let scale = self.workspace.settings.clamped_font_scale();
 
-        let mut footer = div()
-            .px_6()
-            .pt_2()
-            .pb_5()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_2();
         let mut mode_controls = div().flex().items_center().gap_1();
-        let mut model_controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_end()
-            .gap_1();
+        let mut model_controls = div().flex().flex_wrap().items_center().gap_1();
         for control in config {
             if control.options.is_empty() {
                 continue;
@@ -105,15 +164,15 @@ impl Shell {
         if connecting {
             model_controls = model_controls.child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(rgb(colors.muted))
                     .child("Загружаем модели…"),
             );
         } else if config_pending {
             model_controls = model_controls.child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(colors.accent))
+                    .text_xs()
+                    .text_color(rgb(colors.brand))
                     .child("Применяем…"),
             );
         } else if !connected {
@@ -132,11 +191,193 @@ impl Shell {
         } else if self.agents.get(&id).is_some_and(|a| a.config.is_empty()) {
             model_controls = model_controls.child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(rgb(colors.muted))
                     .child("Модель задаёт agy"),
             );
         }
+
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .py_0p5()
+            .rounded_full()
+            .bg(rgb(colors.card))
+            .border_1()
+            .border_color(rgb(colors.border_subtle))
+            .child(mode_controls)
+            .child(div().w(px(1.)).h(px(14.)).bg(rgb(colors.border_subtle)))
+            .child(model_controls)
+            .into_any_element()
+    }
+
+    pub(super) fn render_chat_bottom_bar(
+        &self,
+        chat: &Chat,
+        has_messages: bool,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = chat.id.clone();
+        let stop_id = id.clone();
+        let busy = self.agents.get(&id).is_some_and(|a| a.busy);
+        let has_draft = !chat.draft.trim().is_empty()
+            || self
+                .pending_attachments
+                .get(&id)
+                .is_some_and(|list| !list.is_empty());
+        let trigger_label = if busy {
+            "В очередь"
+        } else if has_draft {
+            "Продолжить черновик"
+        } else if has_messages {
+            "Ответить"
+        } else {
+            "Написать"
+        };
+        let queued_count = self
+            .agents
+            .get(&id)
+            .map(|a| a.queued_prompts.len())
+            .unwrap_or(0);
+
+        let save_badge = if self.storage_failed {
+            Some((colors.error_text, "Ошибка сохранения"))
+        } else if !self.loaded {
+            Some((colors.warning, "Загрузка…"))
+        } else if self.dirty || self.revision > self.saved_revision {
+            Some((colors.warning, "Сохраняем…"))
+        } else {
+            None
+        };
+        div()
+            .px_5()
+            .py_2p5()
+            .flex_shrink_0()
+            .bg(rgb(colors.bg))
+            .border_t_1()
+            .border_color(rgb(colors.border_subtle))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.render_chat_config_bar(chat, colors, cx))
+                    .when(queued_count > 0, |row| {
+                        row.child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(rgb(colors.brand_soft))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(colors.brand))
+                                .child(format!("В очереди: {queued_count}")),
+                        )
+                    })
+                    .when_some(save_badge, |row, (save_dot, save_label)| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(rgb(colors.muted))
+                                .child(div().size(px(6.)).rounded_full().bg(rgb(save_dot)))
+                                .child(save_label),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(busy, |row| {
+                        row.child(
+                            Button::new("bar-stop")
+                                .label("Остановить")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.stop(&stop_id, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("open-composer-popup")
+                            .h(px(30.))
+                            .px_3()
+                            .rounded_full()
+                            .bg(rgb(if has_draft || !has_messages {
+                                colors.brand_soft
+                            } else {
+                                colors.card
+                            }))
+                            .border_1()
+                            .border_color(rgb(if has_draft {
+                                colors.brand
+                            } else {
+                                colors.border
+                            }))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(colors.text))
+                            .hover(|s| s.border_color(rgb(colors.brand)).bg(rgb(colors.brand_soft)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_composer_popup(window, cx);
+                            }))
+                            .when(has_draft, |btn| {
+                                btn.child(div().size(px(6.)).rounded_full().bg(rgb(colors.brand)))
+                            })
+                            .child(
+                                Icon::new(IconName::SquarePen)
+                                    .size(px(13.))
+                                    .text_color(rgb(colors.brand)),
+                            )
+                            .child(trigger_label)
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(rgb(colors.panel))
+                                    .border_1()
+                                    .border_color(rgb(colors.border))
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child("Ctrl+L"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn build_composer_parts(
+        &mut self,
+        chat: &Chat,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> ComposerParts {
+        let id = chat.id.clone();
+        let busy = self.agents.get(&id).is_some_and(|a| a.busy);
+        let config_pending = self.agents.get(&id).is_some_and(|a| a.config_pending);
+        let scale = self.workspace.settings.clamped_font_scale();
 
         let stop_id = id.clone();
         let attach_id = id.clone();
@@ -189,7 +430,7 @@ impl Shell {
             Vec::new()
         };
 
-        if !queued_prompts.is_empty() {
+        let queue_box = if !queued_prompts.is_empty() {
             let mut queue_items = div()
                 .id("composer-queue-list")
                 .max_h(px(140.))
@@ -248,27 +489,31 @@ impl Shell {
                         ),
                 );
             }
-            let queue_box = div()
-                .p_2()
-                .rounded_lg()
-                .bg(rgb(colors.panel))
-                .border_1()
-                .border_color(rgb(colors.border))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(colors.muted))
-                        .child(format!("В очереди ({}):", queued_prompts.len())),
-                )
-                .child(queue_items);
-            footer = footer.child(queue_box);
-        }
+            Some(
+                div()
+                    .p_2()
+                    .rounded_lg()
+                    .bg(rgb(colors.panel))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(colors.muted))
+                            .child(format!("В очереди ({}):", queued_prompts.len())),
+                    )
+                    .child(queue_items)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
-        if !slash_candidates.is_empty() {
+        let slash_popup = if !slash_candidates.is_empty() {
             let sel = self.mention_selected % slash_candidates.len();
             let mut popup = div()
                 .p_2()
@@ -325,10 +570,12 @@ impl Shell {
                         ),
                 );
             }
-            footer = footer.child(popup);
-        }
+            Some(popup.into_any_element())
+        } else {
+            None
+        };
 
-        if !mention_candidates.is_empty() {
+        let mention_popup = if !mention_candidates.is_empty() {
             let sel = self.mention_selected % mention_candidates.len();
             let mut popup = div()
                 .p_2()
@@ -374,311 +621,522 @@ impl Shell {
                         })),
                 );
             }
-            footer = footer.child(popup);
-        }
+            Some(popup.into_any_element())
+        } else {
+            None
+        };
 
         let has_composer_text = !composer_text.trim().is_empty() || has_attachments;
         let ghost = self.ghost_completion(&id, &composer_text, busy);
         let key_chat_id = id.clone();
-        footer
-            .child(
-                div()
-                    .p_3()
-                    .rounded_xl()
-                    .bg(rgb(colors.card))
-                    .border_1()
-                    .border_color(rgb(colors.border))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        if this.palette_open
-                            || this.settings_panel.open
-                            || this.git_panel.open
-                            || this.context_metrics_open
-                            || this.editor.is_some()
-                        {
-                            return;
-                        }
-                        let key = event.keystroke.key.as_str();
-                        let mods = &event.keystroke.modifiers;
-                        if key == "tab" && !mods.control && !mods.platform && !mods.alt && !mods.shift {
-                            if this.try_composer_popup_key("tab", window, cx)
-                                || this.try_accept_composer_ghost(&key_chat_id, window, cx)
-                            {
-                                cx.stop_propagation();
-                            }
-                        } else if key == "escape"
-                            && this.composer_suggestions.contains_key(&key_chat_id)
-                        {
-                            this.composer_suggestions.remove(&key_chat_id);
-                            cx.notify();
-                        }
-                    }))
-                    .drag_over::<ExternalPaths>(move |s, _, _, _| {
-                        s.border_color(rgb(colors.accent))
-                    })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                        this.attach_dropped_paths(&drop_chat_id, paths.paths(), window, cx);
-                    }))
-                    .when(!attachments.is_empty(), |card| {
-                        let mut strip = div().flex().flex_wrap().items_center().gap_2();
-                        for (idx, att) in attachments.iter().enumerate() {
-                            let remove_chat_id = id.clone();
-                            let att_path = att.path.clone();
-                            let att_name = att.name.clone();
-                            strip = strip.child(
-                                div()
-                                    .id(SharedString::from(format!("att-{id}-{idx}")))
-                                    .relative()
-                                    .w(px(72.))
-                                    .h(px(72.))
-                                    .rounded_lg()
-                                    .overflow_hidden()
-                                    .bg(rgb(colors.bg))
-                                    .border_1()
-                                    .border_color(rgb(colors.border))
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            att_name.clone(),
-                                        )
-                                        .build(window, cx)
-                                    })
-                                    .child(
-                                        img(att_path)
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("att-rm-{id}-{idx}")))
-                                            .absolute()
-                                            .top(px(3.))
-                                            .right(px(3.))
-                                            .w(px(18.))
-                                            .h(px(18.))
-                                            .rounded_full()
-                                            .bg(rgb(colors.card))
-                                            .border_1()
-                                            .border_color(rgb(colors.border))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .text_color(rgb(colors.text))
-                                            .cursor_pointer()
-                                            .child("×")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(list) =
-                                                    this.pending_attachments.get_mut(&remove_chat_id)
-                                                    && idx < list.len()
-                                                {
-                                                    list.remove(idx);
-                                                    if list.is_empty() {
-                                                        this.pending_attachments
-                                                            .remove(&remove_chat_id);
-                                                    }
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    ),
-                            );
-                        }
-                        card.child(strip)
-                    })
-                    .child(
+        let placeholder = "Опишите задачу, вставьте лог или введите / для шаблона…";
+        let input_card = div()
+            .px_4()
+            .pt_3()
+            .pb_3()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if this.palette_open
+                    || this.projects_popup_open
+                    || this.switcher_open
+                    || this.settings_panel.open
+                    || this.git_panel.open
+                    || this.context_metrics_open
+                    || this.editor.is_some()
+                {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let mods = &event.keystroke.modifiers;
+                if key == "tab" && !mods.control && !mods.platform && !mods.alt && !mods.shift {
+                    if this.try_composer_popup_key("tab", window, cx)
+                        || this.try_accept_composer_ghost(&key_chat_id, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                } else if key == "escape" {
+                    this.close_composer_popup(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(rgb(colors.brand)))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                this.attach_dropped_paths(&drop_chat_id, paths.paths(), window, cx);
+            }))
+            .when(!attachments.is_empty(), |card| {
+                let mut strip = div().flex().flex_wrap().items_center().gap_2();
+                for (idx, att) in attachments.iter().enumerate() {
+                    let remove_chat_id = id.clone();
+                    let att_path = att.path.clone();
+                    let att_name = att.name.clone();
+                    strip = strip.child(
                         div()
+                            .id(SharedString::from(format!("att-{id}-{idx}")))
                             .relative()
-                            .when(composer_text.is_empty(), |wrap| {
-                                let (label, has_ghost) = match &ghost {
-                                    Some((text, _)) => (text.clone(), true),
-                                    None => ("Напишите задачу…".to_owned(), false),
-                                };
-                                wrap.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .px(px(12.))
-                                        .py(px(8.))
-                                        .flex()
-                                        .items_start()
-                                        .justify_between()
-                                        .gap_2()
-                                        .text_size(px(16. * scale))
-                                        .text_color(rgb(colors.muted))
-                                        .opacity(if has_ghost { 0.7 } else { 0.55 })
-                                        .child(div().flex_1().min_w_0().truncate().child(label))
-                                        .when(has_ghost, |row| {
-                                            row.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(rgb(colors.bg))
-                                                    .border_1()
-                                                    .border_color(rgb(colors.border))
-                                                    .text_xs()
-                                                    .text_color(rgb(colors.muted))
-                                                    .child("Tab"),
-                                            )
-                                        }),
-                                )
+                            .w(px(72.))
+                            .h(px(72.))
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .bg(rgb(colors.bg))
+                            .border_1()
+                            .border_color(rgb(colors.border))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(att_name.clone())
+                                    .build(window, cx)
                             })
+                            .child(img(att_path).size_full().object_fit(ObjectFit::Cover))
                             .child(
-                                Textarea::new(&self.composer)
-                                    .appearance(false)
-                                    .text_size(px(16. * scale))
-                                    .disabled(!self.loaded)
-                                    .on_paste(move |item, window, cx| {
-                                        paste_owner
-                                            .update(cx, |this, cx| {
-                                                this.handle_composer_paste(
-                                                    &paste_chat_id,
-                                                    item,
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .unwrap_or(false)
-                                    }),
-                            ),
-                    )
-                    .when(!composer_text.is_empty(), |card| {
-                        card.when_some(ghost.clone(), |card, (suffix, _)| {
-                            let accept_chat_id = id.clone();
-                            card.child(
                                 div()
-                                    .id(SharedString::from(format!("ghost-bar-{id}")))
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(colors.bg))
+                                    .id(SharedString::from(format!("att-rm-{id}-{idx}")))
+                                    .absolute()
+                                    .top(px(3.))
+                                    .right(px(3.))
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .rounded_full()
+                                    .bg(rgb(colors.card))
                                     .border_1()
                                     .border_color(rgb(colors.border))
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .gap_2()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(rgb(colors.text))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.try_accept_composer_ghost(&accept_chat_id, window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .text_color(rgb(colors.muted))
-                                            .child(format!("…{suffix}")),
-                                    )
-                                    .child(
+                                    .child("×")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(list) =
+                                            this.pending_attachments.get_mut(&remove_chat_id)
+                                            && idx < list.len()
+                                        {
+                                            list.remove(idx);
+                                            if list.is_empty() {
+                                                this.pending_attachments.remove(&remove_chat_id);
+                                            }
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
+                }
+                card.child(strip)
+            })
+            .child(
+                div()
+                    .relative()
+                    .min_h(px(110.))
+                    .when(composer_text.is_empty(), |wrap| {
+                        let (label, has_ghost) = match &ghost {
+                            Some((text, _)) => (text.clone(), true),
+                            None => (placeholder.to_owned(), false),
+                        };
+                        wrap.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .flex()
+                                .items_start()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(px(16. * scale))
+                                .text_color(rgb(colors.muted))
+                                .opacity(if has_ghost { 0.72 } else { 0.58 })
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .when(has_ghost, |row| {
+                                    row.child(
                                         div()
                                             .flex_shrink_0()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(rgb(colors.bg))
+                                            .border_1()
+                                            .border_color(rgb(colors.border))
                                             .text_xs()
                                             .text_color(rgb(colors.muted))
-                                            .child("Tab — принять"),
-                                    ),
-                            )
-                        })
+                                            .child("Tab"),
+                                    )
+                                }),
+                        )
                     })
                     .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .text_size(px(16. * scale))
+                            .disabled(!self.loaded)
+                            .on_paste(move |item, window, cx| {
+                                paste_owner
+                                    .update(cx, |this, cx| {
+                                        this.handle_composer_paste(&paste_chat_id, item, window, cx)
+                                    })
+                                    .unwrap_or(false)
+                            }),
+                    ),
+            )
+            .when(!composer_text.is_empty(), |card| {
+                card.when_some(ghost.clone(), |card, (suffix, _)| {
+                    let accept_chat_id = id.clone();
+                    card.child(
                         div()
+                            .id(SharedString::from(format!("ghost-bar-{id}")))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(colors.bg))
+                            .border_1()
+                            .border_color(rgb(colors.border))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .flex_wrap()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(mode_controls)
-                                    .when(chat.ssh_host.is_none(), |row| {
-                                        row.child(
-                                            Button::new("attach-files")
-                                                .icon(IconName::Plus)
-                                                .label("Файл")
-                                                .ghost()
-                                                .small()
-                                                .tooltip(
-                                                    "Прикрепить файл из проекта (или перетащите сюда / введите @файл)",
-                                                )
-                                                .disabled(!self.loaded)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.pick_attachments(&attach_id, cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("open-skills-panel")
-                                                .icon(IconName::Layers)
-                                                .label("Скиллы")
-                                                .ghost()
-                                                .small()
-                                                .tooltip("Открыть панель глобальных и проектных скиллов")
-                                                .disabled(!self.loaded)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.open_skills_panel(window, cx);
-                                                })),
-                                        )
-                                    }),
-                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.try_accept_composer_ghost(&accept_chat_id, window, cx);
+                            }))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(model_controls)
-                                    .when(busy, |row| {
-                                        row.child(
-                                            Button::new("queue-send")
-                                                .label("В очередь ↑")
-                                                .ghost()
-                                                .small()
-                                                .disabled(config_pending || !has_composer_text)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.submit(window, cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("stop").label("Остановить").on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.stop(&stop_id, cx)
-                                                }),
-                                            ),
-                                        )
-                                    })
-                                    .when(!busy, |row| {
-                                        row.child(
-                                            Button::new("send")
-                                                .label("Отправить ↑")
-                                                .primary()
-                                                .disabled(config_pending || !has_composer_text)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.submit(window, cx)
-                                                })),
-                                        )
-                                    }),
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(rgb(colors.muted))
+                                    .child(format!("…{suffix}")),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child("Tab — принять"),
                             ),
-                    ),
-            )
+                    )
+                })
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap_2()
-                    .text_xs()
-                    .text_color(rgb(colors.muted))
-                    .child("Enter — отправить · /шаблон · @файл · Ctrl+K — команды · Ctrl+Tab — недавний · Alt+A — внимание")
-                    .when(self.workspace.sidebar_hidden, |row| {
-                        row.child(version_badge("chat-version-badge", colors))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(chat.ssh_host.is_none(), |row| {
+                                row.child(
+                                    Button::new("attach-files")
+                                        .icon(IconName::Plus)
+                                        .label("Файл")
+                                        .ghost()
+                                        .small()
+                                        .tooltip(
+                                            "Прикрепить файл из проекта (или перетащите сюда / введите @файл)",
+                                        )
+                                        .disabled(!self.loaded)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.pick_attachments(&attach_id, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("open-skills-panel")
+                                        .icon(IconName::Layers)
+                                        .label("Скиллы")
+                                        .ghost()
+                                        .small()
+                                        .tooltip("Открыть панель глобальных и проектных скиллов")
+                                        .disabled(!self.loaded)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_skills_panel(window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(busy, |row| {
+                                row.child(
+                                    Button::new("queue-send")
+                                        .label("В очередь ↑")
+                                        .primary()
+                                        .disabled(config_pending || !has_composer_text)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("stop")
+                                        .label("Остановить")
+                                        .ghost()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.stop(&stop_id, cx)
+                                        })),
+                                )
+                            })
+                            .when(!busy, |row| {
+                                row.child(
+                                    Button::new("send")
+                                        .label("Отправить ↑")
+                                        .primary()
+                                        .disabled(config_pending || !has_composer_text)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(window, cx)
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element();
+
+        ComposerParts {
+            queue_box,
+            slash_popup,
+            mention_popup,
+            input_card,
+        }
+    }
+
+    pub(in crate::ui) fn render_composer_popup(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = palette(cx);
+        let Some(chat) = self
+            .workspace
+            .selected_chat
+            .as_ref()
+            .and_then(|id| self.workspace.chats.iter().find(|c| &c.id == id))
+            .cloned()
+        else {
+            return div().into_any_element();
+        };
+        let project_name = self
+            .workspace
+            .projects
+            .iter()
+            .find(|p| p.id == chat.project_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let environment = chat
+            .ssh_host
+            .as_ref()
+            .map(|h| format!("SSH · {h}"))
+            .unwrap_or_else(|| "Этот компьютер".into());
+        let diff_folder = chat.folders.first().cloned().unwrap_or_default();
+        let diff_host = chat.ssh_host.clone();
+        let git_status = if !diff_folder.is_empty() {
+            self.current_git_status(&diff_folder, chat.ssh_host.as_deref())
+                .cloned()
+        } else {
+            None
+        };
+        let busy = self.agents.get(&chat.id).is_some_and(|a| a.busy);
+        let connecting = self.agents.get(&chat.id).is_some_and(|a| a.connecting);
+        let parts = self.build_composer_parts(&chat, colors, cx);
+
+        let chrome_header = div()
+            .h(px(44.))
+            .px_4()
+            .border_b_1()
+            .border_color(rgb(colors.border_subtle))
+            .bg(rgb(colors.panel))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(img("quasar.png").size(px(18.)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(colors.text))
+                            .text_ellipsis()
+                            .child(if project_name.is_empty() {
+                                chat.title.clone()
+                            } else {
+                                project_name
+                            }),
+                    )
+                    .when_some(git_status, |row, git| {
+                        let dirty = git.dirty_count > 0;
+                        let label = if dirty {
+                            format!("⎇ {} • {}", git.branch, git.dirty_count)
+                        } else {
+                            format!("⎇ {}", git.branch)
+                        };
+                        let f = diff_folder.clone();
+                        let h = diff_host.clone();
+                        row.child(
+                            div()
+                                .id("popup-composer-git-pill")
+                                .px_2()
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(rgb(if dirty { colors.amber_bg } else { colors.card }))
+                                .border_1()
+                                .border_color(rgb(if dirty {
+                                    colors.warning
+                                } else {
+                                    colors.border
+                                }))
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if dirty { colors.warning } else { colors.muted }))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_composer_popup(window, cx);
+                                    this.open_git_diff(f.clone(), h.clone(), cx);
+                                }))
+                                .child(label),
+                        )
                     }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(if busy || connecting {
+                                colors.warning
+                            } else {
+                                colors.green
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .child(environment),
+                    )
+                    .child(
+                        Button::new("close-composer-popup")
+                            .label("Esc")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_composer_popup(window, cx);
+                            })),
+                    ),
+            );
+
+        let chrome_footer = div()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(colors.border_subtle))
+            .bg(rgb(colors.panel))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(render_keycap(
+                        "Enter",
+                        if busy {
+                            "в очередь"
+                        } else {
+                            "отправить"
+                        },
+                        colors,
+                    ))
+                    .child(render_keycap("/", "шаблон", colors))
+                    .child(render_keycap("@", "файл", colors))
+                    .child(render_keycap("Tab", "дополнить", colors)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(render_keycap("Ctrl+L", "скрыть", colors))
+                    .child(render_keycap("Esc", "закрыть", colors)),
+            );
+
+        let has_popups = parts.slash_popup.is_some()
+            || parts.mention_popup.is_some()
+            || parts.queue_box.is_some();
+
+        div()
+            .id("composer-popup-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000099))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(96.))
+            .px_6()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_composer_popup(window, cx);
+            }))
+            .child(
+                div()
+                    .id("composer-popup-dialog")
+                    .occlude()
+                    .w(px(680.))
+                    .max_w_full()
+                    .rounded_2xl()
+                    .overflow_hidden()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(colors.elevated), 0.0),
+                        linear_color_stop(rgb(colors.card), 1.0),
+                    ))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .shadow_2xl()
+                    .flex()
+                    .flex_col()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(chrome_header)
+                    .child(parts.input_card)
+                    .when(has_popups, |col| {
+                        col.child(
+                            div()
+                                .px_4()
+                                .pb_3()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(parts.queue_box)
+                                .children(parts.slash_popup)
+                                .children(parts.mention_popup),
+                        )
+                    })
+                    .child(chrome_footer)
+                    .with_animation(
+                        "composer-popup-enter",
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(0.35 + 0.65 * delta).mt(px((1.0 - delta) * 10.0)),
+                    ),
             )
             .into_any_element()
     }
@@ -1031,7 +1489,7 @@ fn permission_menu_item(value: &str, label: String) -> PopupMenuItem {
     .icon(permission_icon(value))
 }
 
-fn config_label(category: &str, choice: &ConfigOption) -> String {
+pub(in crate::ui) fn config_label(category: &str, choice: &ConfigOption) -> String {
     let value = choice.value.as_str();
     let translated = match (category, value) {
         ("thought_level", "low") => Some("Низкое"),

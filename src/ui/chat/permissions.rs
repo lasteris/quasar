@@ -97,15 +97,9 @@ impl Shell {
                                         .size(px(16.))
                                         .text_color(rgb(colors.warning)),
                                 )
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .min_w_0()
-                                        .child(format!(
-                                            "Агент запрашивает разрешение: {}",
-                                            permission.title
-                                        )),
-                                ),
+                                .child(div().font_weight(FontWeight::MEDIUM).min_w_0().child(
+                                    format!("Агент запрашивает разрешение: {}", permission.title),
+                                )),
                         )
                         .child(
                             div().flex_shrink_0().child(
@@ -123,8 +117,7 @@ impl Shell {
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if !this.expanded_permissions.remove(&raw_toggle_id) {
-                                            this.expanded_permissions
-                                                .insert(raw_toggle_id.clone());
+                                            this.expanded_permissions.insert(raw_toggle_id.clone());
                                         }
                                         cx.notify();
                                     },

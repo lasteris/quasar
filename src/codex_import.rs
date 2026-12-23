@@ -768,6 +768,7 @@ impl Workspace {
                                 default_model: None,
                                 default_mode: None,
                                 starter_prompt: String::new(),
+                                pinned: false,
                             });
                             report.created_projects += 1;
                             (pid, folders, None)
@@ -788,6 +789,7 @@ impl Workspace {
                             default_model: None,
                             default_mode: None,
                             starter_prompt: String::new(),
+                            pinned: false,
                         });
                         report.created_projects += 1;
                         (pid, Vec::new(), None)

@@ -609,10 +609,49 @@ fn quick_chat_without_folders_validates_locally_but_not_over_ssh() {
         default_model: None,
         default_mode: None,
         starter_prompt: String::new(),
+        pinned: false,
     });
     ws.add_chat("quick").unwrap();
     ws.validate().unwrap();
 
     ws.projects[0].ssh_host = Some("devbox".into());
     assert!(ws.validate().is_err());
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn pin_project_persists_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    let mut store = quasar::store::Store::open(dir.path()).unwrap();
+    let mut ws = Workspace::default();
+    let group_id = ws.add_group("Работа").unwrap();
+    let project_id = ws
+        .add_project(
+            "Quasar",
+            vec![folder.to_string_lossy().into_owned()],
+            Some(group_id.clone()),
+        )
+        .unwrap();
+
+    assert!(!ws.projects[0].pinned);
+    assert!(ws.toggle_pin_project(&project_id).unwrap());
+    assert!(ws.projects[0].pinned);
+    assert_eq!(ws.projects[0].group_id.as_deref(), Some(group_id.as_str()));
+
+    store.save(&ws).unwrap();
+    drop(store);
+
+    let reopened = quasar::store::Store::open(dir.path())
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(reopened.projects.len(), 1);
+    assert!(reopened.projects[0].pinned);
+    assert_eq!(
+        reopened.projects[0].group_id.as_deref(),
+        Some(group_id.as_str())
+    );
 }

@@ -28,6 +28,8 @@ pub struct Project {
     pub default_mode: Option<String>,
     #[serde(default)]
     pub starter_prompt: String,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -225,6 +227,8 @@ pub struct Workspace {
     #[serde(default)]
     pub show_archived: bool,
     #[serde(default)]
+    pub root_group_collapsed: bool,
+    #[serde(default)]
     pub split_chat: Option<String>,
     #[serde(default)]
     pub split_width: Option<f32>,
@@ -358,6 +362,7 @@ impl Workspace {
             default_model: None,
             default_mode: None,
             starter_prompt: String::new(),
+            pinned: false,
         });
         Ok(id)
     }
@@ -391,6 +396,7 @@ impl Workspace {
             default_model: None,
             default_mode: None,
             starter_prompt: String::new(),
+            pinned: false,
         });
         Ok(id)
     }
@@ -492,6 +498,16 @@ impl Workspace {
             .ok_or_else(|| anyhow::anyhow!("Чат не найден"))?;
         chat.pinned = !chat.pinned;
         Ok(chat.pinned)
+    }
+
+    pub fn toggle_pin_project(&mut self, id: &str) -> Result<bool> {
+        let project = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Проект не найден"))?;
+        project.pinned = !project.pinned;
+        Ok(project.pinned)
     }
 
     pub fn toggle_archive_chat(&mut self, id: &str) -> Result<bool> {

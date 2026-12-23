@@ -211,8 +211,9 @@ fn spawn_session(config: &LaunchConfig, mailbox: &Option<Mailbox>) -> Result<Ses
         command
             .arg("--add-dir")
             .arg(mailbox.as_ref().unwrap().path());
-        if let Some(skills_dir) = user_skills_dir() {
-            command.arg("--add-dir").arg(skills_dir);
+        let skills_dir = user_skills_dir();
+        if let Some(dir) = &skills_dir {
+            command.arg("--add-dir").arg(dir);
         }
         if let Some(session) = &config.session_id {
             command.arg("--conversation").arg(session);
@@ -220,10 +221,8 @@ fn spawn_session(config: &LaunchConfig, mailbox: &Option<Mailbox>) -> Result<Ses
         if let Some(model) = &config.model {
             command.arg("--model").arg(model);
         }
-        if config.mode == "review" {
-            command
-                .arg("--settings")
-                .arg(r#"{"agentMode":"accept-edits","toolPermission":"request-review"}"#);
+        if let Some(settings) = session_settings_json(&config.mode, skills_dir.as_deref()) {
+            command.arg("--settings").arg(settings);
         }
         Process::spawn(command)?
     };
@@ -917,6 +916,78 @@ fn user_skills_dir() -> Option<PathBuf> {
     }
     skills_dir.is_dir().then_some(skills_dir)
 }
+fn agy_settings_path() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(
+        PathBuf::from(home)
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
+    )
+}
+fn skills_write_permission_rules(skills_dir: &Path) -> Vec<String> {
+    let forward = skills_dir
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned();
+    let mut rules = Vec::new();
+    let bytes = forward.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        rules.push(format!("write_file({})", &forward[2..]));
+    }
+    if !forward.is_empty() {
+        let rule = format!("write_file({forward})");
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    rules
+}
+fn build_session_settings_json(
+    mode: &str,
+    skills_dir: Option<&Path>,
+    existing_settings: Option<&Value>,
+) -> Option<String> {
+    let mut obj = serde_json::Map::new();
+    if mode == "review" {
+        obj.insert("agentMode".into(), json!("accept-edits"));
+        obj.insert("toolPermission".into(), json!("request-review"));
+    }
+    if let Some(dir) = skills_dir {
+        let rules = skills_write_permission_rules(dir);
+        if !rules.is_empty() {
+            let mut perms = existing_settings
+                .and_then(|v| v.get("permissions"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let mut allow: Vec<Value> = perms
+                .get("allow")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for rule in rules {
+                if !allow.iter().any(|v| v.as_str() == Some(rule.as_str())) {
+                    allow.push(Value::String(rule));
+                }
+            }
+            perms.insert("allow".into(), Value::Array(allow));
+            obj.insert("permissions".into(), Value::Object(perms));
+        }
+    }
+    if obj.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&Value::Object(obj)).ok()
+    }
+}
+fn session_settings_json(mode: &str, skills_dir: Option<&Path>) -> Option<String> {
+    let existing = agy_settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    build_session_settings_json(mode, skills_dir, existing.as_ref())
+}
 fn targets_outside_workspace(config: &LaunchConfig, args: &Value) -> bool {
     if config.ssh_host.is_some() {
         return false;
@@ -962,5 +1033,42 @@ fn record_mediated(steps: &mut HashSet<(String, u64)>, payload: &Value) {
         payload["stepIdx"].as_u64(),
     ) {
         steps.insert((session.into(), step));
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn session_settings_merges_existing_permissions_and_adds_skills_write_rules() {
+        let existing = json!({
+            "permissions": {
+                "allow": ["command(git)"],
+                "deny": ["write_file(/Users/asus/.ssh)"]
+            }
+        });
+        let raw = build_session_settings_json(
+            "review",
+            Some(Path::new(r"C:\Users\asus\.gemini\config\skills")),
+            Some(&existing),
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["agentMode"], "accept-edits");
+        assert_eq!(parsed["toolPermission"], "request-review");
+        let allow: Vec<&str> = parsed["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(allow.contains(&"command(git)"));
+        assert!(allow.contains(&"write_file(/Users/asus/.gemini/config/skills)"));
+        assert!(allow.contains(&"write_file(C:/Users/asus/.gemini/config/skills)"));
+        assert_eq!(
+            parsed["permissions"]["deny"][0],
+            "write_file(/Users/asus/.ssh)"
+        );
     }
 }

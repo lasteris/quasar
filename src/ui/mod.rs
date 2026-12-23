@@ -102,12 +102,18 @@ pub struct Shell {
     live_tick_armed: bool,
     live_tick_frame: usize,
     copied_message: Option<(String, Instant)>,
-    resizing_sidebar: bool,
     resizing_split: bool,
     find_open: bool,
     find_input: Entity<InputState>,
     find_cursor: usize,
     palette_open: bool,
+    projects_popup_open: bool,
+    projects_selected: usize,
+    projects_scroll: ScrollHandle,
+    switcher_open: bool,
+    switcher_selected: usize,
+    composer_popup_open: bool,
+    focus_handle: FocusHandle,
     palette_input: Entity<InputState>,
     palette_selected: usize,
     palette_scroll: ScrollHandle,
@@ -228,12 +234,14 @@ impl Shell {
                             let payload = this.take_composer_payload(&id, &text);
                             if !payload.trim().is_empty() {
                                 this.queue_prompt(&id, payload, cx);
+                                this.composer_popup_open = false;
                             }
                         } else if !busy && !config_pending && this.send_requested.is_none() {
                             let payload = this.take_composer_payload(&id, &text);
                             if let Some(captured) = Submission::capture(&this.workspace, &payload) {
                                 this.send_requested = Some(captured);
                                 this.composer_needs_clear = true;
+                                this.composer_popup_open = false;
                                 (this.wakeup)();
                             }
                         }
@@ -254,8 +262,13 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.projects_selected = 0;
+            }
+            cx.notify();
+        })
+        .detach();
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
         let wakeup: Wakeup = Arc::new(move || {
             let _ = wake_tx.try_send(());
@@ -305,12 +318,18 @@ impl Shell {
             live_tick_armed: false,
             live_tick_frame: 0,
             copied_message: None,
-            resizing_sidebar: false,
             resizing_split: false,
             find_open: false,
             find_input,
             find_cursor: 0,
             palette_open: false,
+            projects_popup_open: false,
+            projects_selected: 0,
+            projects_scroll: ScrollHandle::new(),
+            switcher_open: false,
+            switcher_selected: 0,
+            composer_popup_open: false,
+            focus_handle: cx.focus_handle(),
             palette_input,
             palette_selected: 0,
             palette_scroll: ScrollHandle::new(),
@@ -495,6 +514,7 @@ impl Shell {
             self.save_current_scroll_position(cx);
         }
         self.workspace.selected_chat = Some(id.into());
+        self.projects_popup_open = false;
         if self.workspace.split_chat.as_deref() == Some(id) {
             self.workspace.split_chat = None;
         }
@@ -514,10 +534,17 @@ impl Shell {
             .find(|c| c.id == id)
             .map(|c| c.draft.clone())
             .unwrap_or_default();
+        let has_messages = self.workspace.messages.iter().any(|m| m.chat_id == id);
+        self.composer_popup_open = !has_messages;
         self.composer.update(cx, |state, cx| {
             state.set_value(draft, window, cx);
-            state.focus(window, cx);
+            if !has_messages {
+                state.focus(window, cx);
+            }
         });
+        if has_messages {
+            self.focus_handle.focus(window, cx);
+        }
         if !same_chat {
             self.scroller_chat = Some(id.into());
             self.sync_scroller(true, false, cx);
@@ -530,6 +557,7 @@ impl Shell {
                 }
             }
         }
+        self.ensure_live_tick(window, cx);
         self.dirty = true;
         (self.wakeup)();
         cx.notify();
@@ -541,13 +569,14 @@ impl Shell {
                 if let Some(project) = self.workspace.projects.iter_mut().find(|p| p.id == project)
                 {
                     project.collapsed = false;
-                    if let Some(group) = self
-                        .workspace
-                        .groups
-                        .iter_mut()
-                        .find(|g| Some(&g.id) == project.group_id.as_ref())
-                    {
-                        group.collapsed = false;
+                    if let Some(group_id) = &project.group_id {
+                        if let Some(group) =
+                            self.workspace.groups.iter_mut().find(|g| &g.id == group_id)
+                        {
+                            group.collapsed = false;
+                        }
+                    } else {
+                        self.workspace.root_group_collapsed = false;
                     }
                 }
                 self.select_chat(&id, window, cx);
@@ -611,6 +640,8 @@ impl Shell {
             let payload = self.take_composer_payload(&id, &raw);
             if !payload.trim().is_empty() {
                 self.queue_prompt(&id, payload, cx);
+                self.composer_popup_open = false;
+                self.focus_handle.focus(window, cx);
                 self.composer
                     .update(cx, |state, cx| state.set_value("", window, cx));
             }
@@ -619,6 +650,8 @@ impl Shell {
         if let Some(id) = self.workspace.selected_chat.clone() {
             let payload = self.take_composer_payload(&id, &raw);
             if let Some(request) = Submission::capture(&self.workspace, &payload) {
+                self.composer_popup_open = false;
+                self.focus_handle.focus(window, cx);
                 self.composer
                     .update(cx, |state, cx| state.set_value("", window, cx));
                 self.submit_captured(request, window, cx);
@@ -821,11 +854,17 @@ impl Shell {
         } else {
             None
         };
-        for message in &mut self.workspace.messages {
-            if live.tools.values().any(|id| id == &message.id)
-                && matches!(message.status.as_str(), "pending" | "in_progress")
-            {
-                message.status = "interrupted".into();
+        if !live.tools.is_empty() {
+            for message in &mut self.workspace.messages {
+                if message.chat_id == id
+                    && matches!(message.status.as_str(), "pending" | "in_progress")
+                    && live
+                        .tools
+                        .values()
+                        .any(|tool_msg_id| tool_msg_id == &message.id)
+                {
+                    message.status = "interrupted".into();
+                }
             }
         }
         let had_tools = !live.tools.is_empty();
@@ -835,6 +874,7 @@ impl Shell {
                 .workspace
                 .messages
                 .iter_mut()
+                .rev()
                 .find(|m| &m.id == answer_id)
         {
             message.status = status.into();
@@ -867,7 +907,9 @@ impl Shell {
         {
             self.composer_suggestions.insert(id.into(), suggestion);
         }
-        self.invalidate_display_cache();
+        if is_selected {
+            self.invalidate_display_cache();
+        }
         self.invalidate_chat_caches(id);
         if !self.window_active && matches!(status, "complete" | "error") {
             let title = self
@@ -917,12 +959,17 @@ impl Shell {
         cx.notify();
     }
 
-    fn apply_agent_event(&mut self, id: String, event: AgentEvent) {
+    fn apply_agent_event(&mut self, id: String, event: AgentEvent) -> (bool, bool) {
         if !self.workspace.chats.iter().any(|chat| chat.id == id) {
-            return;
+            return (false, false);
         }
+        let is_selected = self.workspace.selected_chat.as_deref() == Some(id.as_str());
+        let is_visible = is_selected || self.workspace.split_chat.as_deref() == Some(id.as_str());
         match event {
-            AgentEvent::Executable(path) => self.agents.entry(id).executable_path = Some(path),
+            AgentEvent::Executable(path) => {
+                self.agents.entry(id).executable_path = Some(path);
+                (is_visible, false)
+            }
             AgentEvent::Ready { session_id, config } => {
                 if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
                     chat.session_id = Some(session_id.clone());
@@ -932,6 +979,7 @@ impl Shell {
                 live.config = config;
                 live.connecting = false;
                 live.pending_session_save = Some((revision, session_id));
+                (true, false)
             }
             AgentEvent::Config(config) => {
                 if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == id) {
@@ -949,10 +997,12 @@ impl Shell {
                 live.config_pending = false;
                 live.connecting = false;
                 self.save();
+                (is_visible, false)
             }
             AgentEvent::ConfigError(error) => {
                 self.agents.entry(id).config_pending = false;
-                self.error = Some(format!("Настройка agy не изменена: {error}"))
+                self.error = Some(format!("Настройка agy не изменена: {error}"));
+                (true, false)
             }
             AgentEvent::Permission(permission) => {
                 workspace_tools::play_question_sound(self.workspace.settings.notifications_enabled);
@@ -973,22 +1023,32 @@ impl Shell {
                 let live = self.agents.entry(id);
                 live.phase = format!("Ожидает подтверждения: {}", permission.title);
                 live.permissions.push(permission);
+                (true, false)
             }
             AgentEvent::Update(update) => {
+                let mut ui_dirty = is_visible;
+                let mut scroller_dirty = false;
                 match update {
                     Update::Thinking(chunk) => {
                         let live = self.agents.entry(id.clone());
                         live.thinking_text.push_str(&chunk);
                         live.thinking_active = true;
-                        live.phase = "Размышляет…".into();
+                        if live.phase != "Размышляет…" {
+                            live.phase = "Размышляет…".into();
+                            ui_dirty = true;
+                        }
                         let answer = live.answer_id.clone();
                         if let Some(answer) = answer {
                             live.thinking_by_answer
                                 .entry(answer.clone())
                                 .or_default()
                                 .push_str(&chunk);
-                            if let Some(message) =
-                                self.workspace.messages.iter_mut().find(|m| m.id == answer)
+                            if let Some(message) = self
+                                .workspace
+                                .messages
+                                .iter_mut()
+                                .rev()
+                                .find(|m| m.id == answer)
                             {
                                 message
                                     .thinking
@@ -996,24 +1056,40 @@ impl Shell {
                                     .push_str(&chunk);
                             }
                         }
-                        self.invalidate_display_cache();
+                        if is_selected {
+                            self.invalidate_display_cache();
+                            scroller_dirty = true;
+                        }
                     }
                     Update::Text(text) => {
                         let answer_id = self.agents.get(&id).and_then(|a| a.answer_id.clone());
                         if let Some(live) = self.agents.get_mut(&id) {
                             live.thinking_active = false;
-                            live.phase = "Пишет ответ…".into();
+                            if live.phase != "Пишет ответ…" {
+                                live.phase = "Пишет ответ…".into();
+                                ui_dirty = true;
+                            }
                         }
                         if let Some(answer) = answer_id
-                            && let Some(message) =
-                                self.workspace.messages.iter_mut().find(|m| m.id == answer)
+                            && let Some(message) = self
+                                .workspace
+                                .messages
+                                .iter_mut()
+                                .rev()
+                                .find(|m| m.id == answer)
                         {
                             message.text.push_str(&text);
                             message.status = "streaming".into();
-                            self.invalidate_display_cache();
+                            if is_selected {
+                                self.invalidate_display_cache();
+                                scroller_dirty = true;
+                            }
                         }
                     }
-                    Update::Title(title) => self.workspace.update_chat_title(&id, &title),
+                    Update::Title(title) => {
+                        self.workspace.update_chat_title(&id, &title);
+                        ui_dirty = true;
+                    }
                     Update::Tool {
                         id: tool_id,
                         title,
@@ -1060,6 +1136,7 @@ impl Shell {
                                 .workspace
                                 .messages
                                 .iter_mut()
+                                .rev()
                                 .find(|m| m.id == message_id)
                             {
                                 if let Some(title) = title {
@@ -1095,36 +1172,49 @@ impl Shell {
                                 };
                                 if let Some(live) = self.agents.get_mut(&id) {
                                     live.thinking_active = false;
-                                    live.phase = phase;
+                                    if live.phase != phase {
+                                        live.phase = phase;
+                                        ui_dirty = true;
+                                    }
                                 }
                             }
-                            self.invalidate_display_cache();
+                            if is_selected {
+                                self.invalidate_display_cache();
+                                scroller_dirty = true;
+                            }
                         }
                     }
                 }
                 self.dirty = true;
+                (ui_dirty, scroller_dirty)
             }
             AgentEvent::Suggestion(suggestion) => {
                 self.composer_suggestions.insert(id, suggestion);
+                (is_selected, false)
             }
-            AgentEvent::Completed(reason) => self.finish(
-                &id,
-                None,
-                if reason == "cancelled" {
-                    "interrupted"
-                } else {
-                    "complete"
-                },
-            ),
+            AgentEvent::Completed(reason) => {
+                self.finish(
+                    &id,
+                    None,
+                    if reason == "cancelled" {
+                        "interrupted"
+                    } else {
+                        "complete"
+                    },
+                );
+                (true, is_selected)
+            }
             AgentEvent::Error(error) => {
                 if self.agents.get(&id).is_some_and(|a| a.busy) {
                     self.finish(&id, Some(error), "error");
                 } else {
                     self.error = Some(error);
                 }
+                (true, is_selected)
             }
             AgentEvent::Closed => {
-                if self.agents.get(&id).is_some_and(|a| a.busy) {
+                let was_busy = self.agents.get(&id).is_some_and(|a| a.busy);
+                if was_busy {
                     self.finish(
                         &id,
                         Some("Соединение с агентом закрыто. Сообщения сохранены.".into()),
@@ -1138,14 +1228,16 @@ impl Shell {
                     live.pending_session_save = None;
                     live.permissions.clear();
                 }
+                (true, is_selected && was_busy)
             }
         }
     }
 
     fn process_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut ui_changed = false;
+        let mut scroller_changed = false;
         while let Ok(event) = self.store.events.try_recv() {
-            changed = true;
+            ui_changed = true;
             match event {
                 StoreEvent::Loaded(mut workspace) => {
                     workspace.recover_interrupted();
@@ -1157,6 +1249,7 @@ impl Shell {
                     self.invalidate_display_cache();
                     self.composer_needs_sync = true;
                     self.dirty = true;
+                    scroller_changed = true;
                 }
                 StoreEvent::Saved(revision) => {
                     self.saved_revision = revision;
@@ -1193,20 +1286,26 @@ impl Shell {
                         if let Some(live) = self.agents.get_mut(&pending.chat) {
                             live.busy = false;
                             if let Some(answer) = &live.answer_id
-                                && let Some(message) =
-                                    self.workspace.messages.iter_mut().find(|m| &m.id == answer)
+                                && let Some(message) = self
+                                    .workspace
+                                    .messages
+                                    .iter_mut()
+                                    .rev()
+                                    .find(|m| &m.id == answer)
                             {
                                 message.status = "error".into();
                                 message.text = "Запрос не отправлен: не удалось сохранить сообщение. После восстановления хранилища отправьте задачу снова.".into();
                             }
                         }
                     }
+                    scroller_changed = true;
                 }
             }
         }
         for (id, event) in self.agents.drain_events() {
-            changed = true;
-            self.apply_agent_event(id, event);
+            let (ev_ui, ev_scroll) = self.apply_agent_event(id, event);
+            ui_changed |= ev_ui;
+            scroller_changed |= ev_scroll;
         }
         if let Some((editor_id, rx)) = &self.folder_rx
             && let Ok(paths) = rx.try_recv()
@@ -1226,13 +1325,13 @@ impl Shell {
                 );
             }
             self.folder_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if self.quota.poll() {
-            changed = true;
+            ui_changed = true;
         }
         if self.git_panel.poll() {
-            changed = true;
+            ui_changed = true;
         }
         if let Some(rx) = &self.settings_panel.backup_rx
             && let Ok(result) = rx.try_recv()
@@ -1246,7 +1345,7 @@ impl Shell {
                 Err(err) => self.settings_panel.error = Some(err),
             }
             self.settings_panel.backup_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if let Some((chat_id, rx)) = &self.attach_rx
             && let Ok(paths) = rx.try_recv()
@@ -1258,7 +1357,7 @@ impl Shell {
                 self.attach_dropped_paths(&chat_id, &paths, window, cx);
             }
             self.attach_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if let Some(rx) = &self.conv_action_rx
             && let Ok(result) = rx.try_recv()
@@ -1268,7 +1367,7 @@ impl Shell {
                 Err(err) => (true, err),
             });
             self.conv_action_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if let Some(rx) = &self.export_rx
             && let Ok(result) = rx.try_recv()
@@ -1277,10 +1376,10 @@ impl Shell {
                 self.error = Some(err);
             }
             self.export_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if self.poll_codex_import(window, cx) {
-            changed = true;
+            ui_changed = true;
         }
         if let Some((key, rx)) = &self.file_index_rx
             && let Ok(files) = rx.try_recv()
@@ -1294,7 +1393,7 @@ impl Shell {
             }
             self.file_index_cache.insert(key, files);
             self.file_index_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if let Some((folder, rx)) = &self.git_status_rx
             && let Ok(status) = rx.try_recv()
@@ -1313,17 +1412,22 @@ impl Shell {
             self.git_status_cache
                 .insert(folder, (Instant::now(), status));
             self.git_status_rx = None;
-            changed = true;
+            ui_changed = true;
         }
         if self.composer_needs_clear {
             self.composer_needs_clear = false;
             self.composer
                 .update(cx, |state, cx| state.set_value("", window, cx));
+            if !self.composer_popup_open {
+                self.focus_handle.focus(window, cx);
+            }
         }
         if self.composer_needs_sync {
             self.composer_needs_sync = false;
             if let Some(id) = self.workspace.selected_chat.clone() {
                 self.select_chat(&id, window, cx);
+            } else {
+                self.focus_handle.focus(window, cx);
             }
         }
         if self.composer_popup_accept_requested {
@@ -1334,7 +1438,14 @@ impl Shell {
             self.submit_captured(request, window, cx);
         }
         if self.loaded && self.dirty {
-            let interval = Duration::from_millis(if self.storage_failed { 5000 } else { 700 });
+            let any_busy = self.agents.live.values().any(|a| a.busy);
+            let interval = Duration::from_millis(if self.storage_failed {
+                5000
+            } else if any_busy {
+                4500
+            } else {
+                700
+            });
             let elapsed = self.last_save.elapsed();
             if elapsed >= interval {
                 self.save();
@@ -1353,25 +1464,40 @@ impl Shell {
                 .detach();
             }
         }
-        if changed {
-            self.ensure_live_tick(window, cx);
+        if scroller_changed {
             self.sync_scroller(false, false, cx);
+        }
+        if ui_changed {
+            self.ensure_live_tick(window, cx);
             cx.notify();
         }
     }
 
+    fn selected_chat_is_live(&self) -> bool {
+        self.workspace
+            .selected_chat
+            .as_deref()
+            .and_then(|id| self.agents.get(id))
+            .is_some_and(|a| a.busy || a.connecting)
+    }
+
+    fn any_chat_is_live(&self) -> bool {
+        self.agents.live.values().any(|a| a.busy || a.connecting)
+    }
+
     pub(super) fn ensure_live_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let any_active = self.agents.live.values().any(|a| a.busy || a.connecting);
-        if !any_active || self.live_tick_armed {
+        let selected_live = self.selected_chat_is_live();
+        if (!selected_live && !self.any_chat_is_live()) || self.live_tick_armed {
             return;
         }
         self.live_tick_armed = true;
+        let interval = Duration::from_millis(if selected_live { 150 } else { 1000 });
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
-            executor.timer(Duration::from_millis(150)).await;
+            executor.timer(interval).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.live_tick_armed = false;
-                if this.agents.live.values().any(|a| a.busy || a.connecting) {
+                if this.any_chat_is_live() {
                     this.live_tick_frame = this.live_tick_frame.wrapping_add(1);
                     this.ensure_live_tick(window, cx);
                     cx.notify();
@@ -1389,7 +1515,16 @@ impl Shell {
         let Some(chat_id) = self.workspace.selected_chat.clone() else {
             return false;
         };
-        let Some(live) = self.agents.get_mut(&chat_id) else {
+        self.answer_chat_permission(&chat_id, approve, cx)
+    }
+
+    pub(super) fn answer_chat_permission(
+        &mut self,
+        chat_id: &str,
+        approve: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(live) = self.agents.get_mut(chat_id) else {
             return false;
         };
         let Some(perm) = live.permissions.first().cloned() else {
@@ -1456,6 +1591,7 @@ impl Render for Shell {
         div()
             .relative()
             .size_full()
+            .track_focus(&self.focus_handle)
             .flex()
             .bg(rgb(colors.bg))
             .text_color(rgb(colors.text))
@@ -1465,11 +1601,7 @@ impl Render for Shell {
                 this.handle_global_key(event, window, cx);
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if this.resizing_sidebar {
-                    let width = f32::from(event.position.x).clamp(220.0, 520.0);
-                    this.workspace.sidebar_width = Some(width);
-                    cx.notify();
-                } else if this.resizing_split {
+                if this.resizing_split {
                     let total = f32::from(window.viewport_size().width);
                     let width = (total - f32::from(event.position.x)).clamp(300.0, 760.0);
                     this.workspace.split_width = Some(width);
@@ -1479,24 +1611,31 @@ impl Render for Shell {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.resizing_sidebar || this.resizing_split {
-                        this.resizing_sidebar = false;
+                    if this.resizing_split {
                         this.resizing_split = false;
                         this.save();
                         cx.notify();
                     }
                 }),
             )
-            .when(!self.workspace.sidebar_hidden, |view| {
-                view.child(self.render_sidebar(window, cx))
-            })
             .child(self.render_chat(window, cx))
             .when(self.workspace.split_chat.is_some(), |view| {
                 view.child(self.render_split_pane(window, cx))
             })
-            .when(self.editor.is_some(), |view| {
-                view.child(self.render_editor(window, cx))
-            })
+            .when(
+                !self.palette_open
+                    && !self.projects_popup_open
+                    && !self.composer_popup_open
+                    && !self.switcher_open
+                    && !self.settings_panel.open
+                    && !self.git_panel.open
+                    && !self.skills_panel.open
+                    && !self.codex_import_panel.open
+                    && !self.context_metrics_open
+                    && !self.quota.open
+                    && self.editor.is_none(),
+                |view| view.children(self.render_live_dock(colors, cx)),
+            )
             .when(self.quota.open, |view| {
                 view.child(self.render_quota_panel(window, cx))
             })
@@ -1512,8 +1651,20 @@ impl Render for Shell {
             .when(self.settings_panel.open, |view| {
                 view.child(self.render_settings(window, cx))
             })
+            .when(self.projects_popup_open, |view| {
+                view.child(self.render_projects_popup(window, cx))
+            })
             .when(self.codex_import_panel.open, |view| {
                 view.child(self.render_codex_import_dialog(window, cx))
+            })
+            .when(self.editor.is_some(), |view| {
+                view.child(self.render_editor(window, cx))
+            })
+            .when(self.switcher_open, |view| {
+                view.child(self.render_mru_switcher(window, cx))
+            })
+            .when(self.composer_popup_open, |view| {
+                view.child(self.render_composer_popup(window, cx))
             })
             .when(self.palette_open, |view| {
                 view.child(self.render_palette(window, cx))

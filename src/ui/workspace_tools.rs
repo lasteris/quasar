@@ -516,10 +516,9 @@ pub(super) fn fetch_git_diff_blocking(
             .map(|f| format!(" -- {}", posix_quote(f)))
             .unwrap_or_default();
         let cmd = match scope {
-            GitDiffScope::Staged => format!(
-                "git -C {} diff --cached{filter_arg}",
-                posix_quote(folder)
-            ),
+            GitDiffScope::Staged => {
+                format!("git -C {} diff --cached{filter_arg}", posix_quote(folder))
+            }
             GitDiffScope::Unstaged => {
                 format!("git -C {} diff{filter_arg}", posix_quote(folder))
             }
@@ -592,9 +591,7 @@ pub(super) fn fetch_git_diff_blocking(
         && scope != GitDiffScope::Staged
         && raw_diff.trim().is_empty()
         && let Some(file) = file_filter
-        && files
-            .iter()
-            .any(|f| f.path == file && f.is_untracked())
+        && files.iter().any(|f| f.path == file && f.is_untracked())
     {
         let content = if let Some(host) = ssh_host {
             let cmd = format!(

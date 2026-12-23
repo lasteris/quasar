@@ -150,11 +150,47 @@ impl Shell {
             )
         };
 
-        let mut button = Button::new("quota-indicator")
-            .label(label)
-            .ghost()
-            .small()
-            .tooltip(tooltip)
+        let fg = if warn {
+            colors.error_text
+        } else {
+            colors.muted
+        };
+        let bg = if warn { colors.error_bg } else { colors.card };
+        let border = if warn {
+            colors.error_text
+        } else {
+            colors.border_subtle
+        };
+        div()
+            .id("quota-indicator")
+            .h(px(26.))
+            .px_2p5()
+            .rounded_full()
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(border))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(fg))
+            .hover(|s| {
+                s.border_color(rgb(if warn {
+                    colors.error_text
+                } else {
+                    colors.accent
+                }))
+                .text_color(rgb(if warn {
+                    colors.error_text
+                } else {
+                    colors.text
+                }))
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.quota.open = true;
                 if this.quota.snapshot.is_none() && this.quota.rx.is_none() {
@@ -162,11 +198,16 @@ impl Shell {
                 } else {
                     cx.notify();
                 }
-            }));
-        if warn {
-            button = button.text_color(rgb(colors.error_text));
-        }
-        button.into_any_element()
+            }))
+            .child(div().size(px(6.)).rounded_full().bg(rgb(if warn {
+                colors.error_text
+            } else if loading {
+                colors.warning
+            } else {
+                colors.green
+            })))
+            .child(label)
+            .into_any_element()
     }
 
     pub(super) fn render_quota_panel(

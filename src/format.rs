@@ -533,10 +533,7 @@ pub fn parse_unified_diff(diff: &str) -> Vec<DiffFileSection> {
         }
 
         if let Some(plus_path) = raw.strip_prefix("+++ ") {
-            let clean = plus_path
-                .strip_prefix("b/")
-                .unwrap_or(plus_path)
-                .trim();
+            let clean = plus_path.strip_prefix("b/").unwrap_or(plus_path).trim();
             if let Some(sec) = current.as_mut() {
                 if sec.path.is_empty() && clean != "/dev/null" {
                     sec.path = unquote_git_path(clean);
@@ -1369,7 +1366,8 @@ mod tests {
 
     #[test]
     fn parses_numstat_log_and_unified_diff() {
-        let stats = parse_git_numstat("12\t3\tsrc/main.rs\n-\t-\tlogo.png\n5\t0\tsrc/{old.rs => new.rs}\n");
+        let stats =
+            parse_git_numstat("12\t3\tsrc/main.rs\n-\t-\tlogo.png\n5\t0\tsrc/{old.rs => new.rs}\n");
         assert_eq!(stats.get("src/main.rs"), Some(&(12, 3)));
         assert_eq!(stats.get("logo.png"), Some(&(0, 0)));
         assert_eq!(stats.get("src/new.rs"), Some(&(5, 0)));

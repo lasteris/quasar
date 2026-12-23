@@ -65,6 +65,8 @@ impl Shell {
             if let Some(next) = self.workspace.selected_chat.clone() {
                 self.select_chat(&next, window, cx);
             } else {
+                self.composer_popup_open = false;
+                self.focus_handle.focus(window, cx);
                 self.composer
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.scroller.update(cx, |state, cx| state.reset(0, cx));
@@ -77,6 +79,15 @@ impl Shell {
 
     pub(super) fn toggle_pin_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Err(error) = self.workspace.toggle_pin_chat(id) {
+            self.error = Some(error.to_string());
+        } else {
+            self.save();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_pin_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.workspace.toggle_pin_project(id) {
             self.error = Some(error.to_string());
         } else {
             self.save();
@@ -197,6 +208,7 @@ impl Shell {
         if let Some(chat) = self.workspace.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.draft = text.to_owned();
         }
+        self.composer_popup_open = true;
         self.composer.update(cx, |state, cx| {
             state.set_value(text.to_owned(), window, cx);
             state.focus(window, cx);
@@ -226,6 +238,7 @@ impl Shell {
                 default_model: None,
                 default_mode: None,
                 starter_prompt: String::new(),
+                pinned: false,
             });
             id
         };

@@ -30,6 +30,8 @@ struct Metadata {
     #[serde(default)]
     show_archived: Option<bool>,
     #[serde(default)]
+    root_group_collapsed: Option<bool>,
+    #[serde(default)]
     split_chat: Option<String>,
     #[serde(default)]
     split_width: Option<f32>,
@@ -92,6 +94,7 @@ impl Store {
             light_theme: false,
             sidebar_width: None,
             show_archived: false,
+            root_group_collapsed: false,
             split_chat: None,
             split_width: None,
             templates: Vec::new(),
@@ -114,6 +117,7 @@ impl Store {
             ws.light_theme = meta.light_theme.unwrap_or(false);
             ws.sidebar_width = meta.sidebar_width;
             ws.show_archived = meta.show_archived.unwrap_or(false);
+            ws.root_group_collapsed = meta.root_group_collapsed.unwrap_or(false);
             ws.split_chat = meta
                 .split_chat
                 .filter(|sid| ws.chats.iter().any(|c| &c.id == sid));
@@ -144,6 +148,7 @@ impl Store {
             light_theme: Some(ws.light_theme),
             sidebar_width: ws.sidebar_width,
             show_archived: Some(ws.show_archived),
+            root_group_collapsed: Some(ws.root_group_collapsed),
             split_chat: ws.split_chat.clone(),
             split_width: ws.split_width,
             templates: ws.templates.clone(),
