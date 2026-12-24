@@ -1071,7 +1071,9 @@ impl Shell {
             }
             return;
         }
-        if self.file_viewer.open && self.handle_file_viewer_key(key, window, cx) {
+        if self.file_viewer.open
+            && self.handle_file_viewer_key(key, event.keystroke.modifiers.alt, window, cx)
+        {
             return;
         }
         // Quick direct triggers to open the Composer popup without clicking or pressing Ctrl+L

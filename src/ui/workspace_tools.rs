@@ -239,6 +239,30 @@ pub(super) fn open_in_explorer(folder: &str) {
     }
 }
 
+pub(super) fn reveal_file_in_explorer(folder: &str, file_path: &str) {
+    let target = if Path::new(file_path).is_absolute() || folder.is_empty() {
+        PathBuf::from(file_path)
+    } else {
+        Path::new(folder).join(file_path)
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let normalized = target.to_string_lossy().replace('/', "\\");
+        let _ = Command::new("explorer")
+            .arg(format!("/select,{normalized}"))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg("-R").arg(&target).spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let dir = target.parent().unwrap_or(Path::new("."));
+        let _ = Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
 pub(super) fn open_in_terminal(folder: &str, custom_cmd: &str) {
     let custom = custom_cmd.trim();
     if !custom.is_empty() {

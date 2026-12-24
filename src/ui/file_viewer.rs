@@ -6,6 +6,13 @@ use std::path::Path;
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
 const MAX_PREVIEW_LINES: usize = 600;
 
+#[derive(Clone)]
+pub(super) struct FileHistoryEntry {
+    pub path: String,
+    pub line: Option<usize>,
+    pub raw_mode: bool,
+}
+
 pub(super) struct FileViewerState {
     pub open: bool,
     pub filter_input: Entity<InputState>,
@@ -19,6 +26,8 @@ pub(super) struct FileViewerState {
     pub raw_mode: bool,
     pub truncated: bool,
     pub error: Option<String>,
+    pub history: Vec<FileHistoryEntry>,
+    pub forward_history: Vec<FileHistoryEntry>,
 }
 
 impl FileViewerState {
@@ -38,8 +47,123 @@ impl FileViewerState {
             raw_mode: false,
             truncated: false,
             error: None,
+            history: Vec::new(),
+            forward_history: Vec::new(),
         }
     }
+}
+
+pub(in crate::ui) fn build_file_context_menu(
+    mut menu: PopupMenu,
+    owner: WeakEntity<Shell>,
+    path: String,
+    line: Option<usize>,
+    include_preview: bool,
+) -> PopupMenu {
+    if include_preview {
+        let o = owner.clone();
+        let p = path.clone();
+        menu = menu.item(PopupMenuItem::new("Открыть в предпросмотре").on_click(
+            move |_, window, cx| {
+                let _ = o.update(cx, |this, cx| {
+                    this.open_file_preview(&p, line, window, cx);
+                });
+            },
+        ));
+    }
+    let o_ide = owner.clone();
+    let p_ide = path.clone();
+    let o_exp = owner.clone();
+    let p_exp = path.clone();
+    let o_copy = owner.clone();
+    let p_copy = path.clone();
+    let o_comp = owner;
+    let p_comp = path;
+    menu.item(
+        PopupMenuItem::new("Открыть в IDE").on_click(move |_, window, cx| {
+            let _ = o_ide.update(cx, |this, cx| {
+                let folder = this
+                    .workspace
+                    .selected_chat
+                    .as_ref()
+                    .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
+                    .and_then(|c| c.folders.first())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                workspace_tools::open_file_at_line_in_editor(
+                    folder,
+                    &p_ide,
+                    line,
+                    &this.workspace.settings.editor_command,
+                );
+                let name = Path::new(&p_ide)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p_ide.clone());
+                this.show_toast(format!("Открыт в IDE: {name}"), false, window, cx);
+            });
+        }),
+    )
+    .item(
+        PopupMenuItem::new("Показать в Проводнике")
+            .icon(IconName::FolderOpen)
+            .on_click(move |_, _, cx| {
+                let _ = o_exp.update(cx, |this, _| {
+                    let folder = this
+                        .workspace
+                        .selected_chat
+                        .as_ref()
+                        .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
+                        .and_then(|c| c.folders.first())
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    workspace_tools::reveal_file_in_explorer(folder, &p_exp);
+                });
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Копировать путь")
+            .icon(IconName::Copy)
+            .on_click(move |_, window, cx| {
+                let copy_val = match line {
+                    Some(ln) => format!("{p_copy}:{ln}"),
+                    None => p_copy.clone(),
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_val));
+                let _ = o_copy.update(cx, |this, cx| {
+                    this.show_toast("Путь к файлу скопирован", false, window, cx);
+                });
+            }),
+    )
+    .item(
+        PopupMenuItem::new("@В Composer").on_click(move |_, window, cx| {
+            let _ = o_comp.update(cx, |this, cx| {
+                let root = this
+                    .workspace
+                    .selected_chat
+                    .as_ref()
+                    .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
+                    .and_then(|c| c.folders.first())
+                    .map(PathBuf::from);
+                let rel = root
+                    .as_ref()
+                    .and_then(|r| Path::new(&p_comp).strip_prefix(r).ok())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| p_comp.replace('\\', "/"));
+                let current = this.composer.read(cx).value().to_string();
+                let next = if current.is_empty() {
+                    format!("@{rel} ")
+                } else if current.ends_with(char::is_whitespace) {
+                    format!("{current}@{rel} ")
+                } else {
+                    format!("{current} @{rel} ")
+                };
+                this.file_viewer.open = false;
+                this.open_composer_popup_with(&next, window, cx);
+            });
+        }),
+    )
 }
 
 fn is_markdown_path(path: &str) -> bool {
@@ -123,6 +247,8 @@ impl Shell {
         self.file_viewer.raw_mode = false;
         self.file_viewer.truncated = false;
         self.file_viewer.error = None;
+        self.file_viewer.history.clear();
+        self.file_viewer.forward_history.clear();
         self.file_viewer.selected = 0;
         self.file_viewer.list_scroll.scroll_to_item(0);
         self.file_viewer.filter_input.update(cx, |s, cx| {
@@ -132,10 +258,11 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::ui) fn open_file_preview(
+    fn load_file_preview_entry(
         &mut self,
         raw_path: &str,
         line: Option<usize>,
+        raw_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -163,7 +290,7 @@ impl Shell {
         self.file_viewer.active_path = Some(full_path.to_string_lossy().into_owned());
         self.file_viewer.active_display = display;
         self.file_viewer.target_line = line;
-        self.file_viewer.raw_mode = false;
+        self.file_viewer.raw_mode = raw_mode;
         if let Some(ln) = line {
             self.file_viewer
                 .body_scroll
@@ -185,6 +312,64 @@ impl Shell {
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    pub(in crate::ui) fn open_file_preview(
+        &mut self,
+        raw_path: &str,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_viewer.history.clear();
+        self.file_viewer.forward_history.clear();
+        self.load_file_preview_entry(raw_path, line, false, window, cx);
+    }
+
+    pub(super) fn navigate_file_preview(
+        &mut self,
+        raw_path: &str,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cur_path) = self.file_viewer.active_path.clone() {
+            self.file_viewer.history.push(FileHistoryEntry {
+                path: cur_path,
+                line: self.file_viewer.target_line,
+                raw_mode: self.file_viewer.raw_mode,
+            });
+            self.file_viewer.forward_history.clear();
+        }
+        self.load_file_preview_entry(raw_path, line, false, window, cx);
+    }
+
+    pub(super) fn file_viewer_go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.file_viewer.history.pop() else {
+            return;
+        };
+        if let Some(cur_path) = self.file_viewer.active_path.clone() {
+            self.file_viewer.forward_history.push(FileHistoryEntry {
+                path: cur_path,
+                line: self.file_viewer.target_line,
+                raw_mode: self.file_viewer.raw_mode,
+            });
+        }
+        self.load_file_preview_entry(&prev.path, prev.line, prev.raw_mode, window, cx);
+    }
+
+    pub(super) fn file_viewer_go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(next) = self.file_viewer.forward_history.pop() else {
+            return;
+        };
+        if let Some(cur_path) = self.file_viewer.active_path.clone() {
+            self.file_viewer.history.push(FileHistoryEntry {
+                path: cur_path,
+                line: self.file_viewer.target_line,
+                raw_mode: self.file_viewer.raw_mode,
+            });
+        }
+        self.load_file_preview_entry(&next.path, next.line, next.raw_mode, window, cx);
     }
 
     pub(super) fn close_file_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -233,6 +418,7 @@ impl Shell {
     pub(super) fn handle_file_viewer_key(
         &mut self,
         key: &str,
+        alt: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -244,7 +430,21 @@ impl Shell {
             return true;
         }
         if self.file_viewer.active_path.is_some() {
-            return false;
+            match key {
+                "backspace" if !alt && !self.file_viewer.history.is_empty() => {
+                    self.file_viewer_go_back(window, cx);
+                    return true;
+                }
+                "left" if alt && !self.file_viewer.history.is_empty() => {
+                    self.file_viewer_go_back(window, cx);
+                    return true;
+                }
+                "right" if alt && !self.file_viewer.forward_history.is_empty() => {
+                    self.file_viewer_go_forward(window, cx);
+                    return true;
+                }
+                _ => return false,
+            }
         }
         let query = self.file_viewer.filter_input.read(cx).value().to_string();
         let items = self.file_viewer_candidates(&query);
@@ -320,6 +520,10 @@ impl Shell {
                     ctx.dirty_files.iter().any(|d| d.replace('\\', "/") == norm)
                 });
             let diff_target = active_chat_git.map(|(f, h)| (f, h, display.replace('\\', "/")));
+            let can_back = !self.file_viewer.history.is_empty();
+            let can_forward = !self.file_viewer.forward_history.is_empty();
+            let header_menu_owner = cx.entity().downgrade();
+            let header_menu_path = full_path.clone();
             div()
                 .h(px(48.))
                 .flex_shrink_0()
@@ -337,16 +541,41 @@ impl Shell {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
                         .child(
-                            Button::new("fv-back")
-                                .label("← Файлы")
+                            Button::new("fv-back-list")
+                                .label("Файлы")
                                 .ghost()
                                 .small()
+                                .tooltip("К списку файлов проекта (Ctrl+O)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_file_picker(window, cx);
                                 })),
                         )
+                        .when(can_back || can_forward, |row| {
+                            row.child(
+                                Button::new("fv-nav-back")
+                                    .label("←")
+                                    .ghost()
+                                    .small()
+                                    .disabled(!can_back)
+                                    .tooltip("Назад (Alt+← / Backspace)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.file_viewer_go_back(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("fv-nav-forward")
+                                    .label("→")
+                                    .ghost()
+                                    .small()
+                                    .disabled(!can_forward)
+                                    .tooltip("Вперёд (Alt+→)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.file_viewer_go_forward(window, cx);
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .id("fv-header-path")
@@ -360,6 +589,15 @@ impl Shell {
                                         gpui_kit::component::tooltip::Tooltip::new(tip.clone())
                                             .build(window, cx)
                                     }
+                                })
+                                .context_menu(move |menu, _, _| {
+                                    build_file_context_menu(
+                                        menu,
+                                        header_menu_owner.clone(),
+                                        header_menu_path.clone(),
+                                        line,
+                                        false,
+                                    )
                                 })
                                 .child(
                                     div()
@@ -673,7 +911,7 @@ impl Shell {
                                                             &this.workspace.settings.editor_command,
                                                         );
                                                     } else {
-                                                        this.open_file_preview(
+                                                        this.navigate_file_preview(
                                                             &path, line, window, cx,
                                                         );
                                                     }
@@ -753,6 +991,8 @@ impl Shell {
                     let is_sel = idx == selected;
                     let open_rel = rel.clone();
                     let tip_rel = rel.replace('\\', "/");
+                    let item_menu_owner = cx.entity().downgrade();
+                    let item_menu_path = rel.clone();
                     let name = Path::new(&rel)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -801,6 +1041,15 @@ impl Shell {
                                         .text_color(rgb(colors.muted))
                                         .text_ellipsis()
                                         .child(parent),
+                                )
+                            })
+                            .context_menu(move |menu, _, _| {
+                                build_file_context_menu(
+                                    menu,
+                                    item_menu_owner.clone(),
+                                    item_menu_path.clone(),
+                                    None,
+                                    true,
                                 )
                             }),
                     );

@@ -406,6 +406,8 @@ impl Shell {
                                         let open_folder = project_folder_for_tools.clone();
                                         let open_path = path.clone();
                                         let tip_path = path.clone();
+                                        let menu_path = path.clone();
+                                        let menu_owner = owner.clone();
                                         let open_editor = editor_cmd_for_tools.clone();
                                         let tool_file_owner = owner.clone();
                                         let file_label = std::path::Path::new(&open_path)
@@ -458,7 +460,16 @@ impl Shell {
                                                         }
                                                     });
                                                 })
-                                                .child(path.clone()),
+                                                .child(path.clone())
+                                                .context_menu(move |menu, _, _| {
+                                                    crate::ui::file_viewer::build_file_context_menu(
+                                                        menu,
+                                                        menu_owner.clone(),
+                                                        menu_path.clone(),
+                                                        None,
+                                                        true,
+                                                    )
+                                                }),
                                         );
                                     } else {
                                         headline = headline.child(
@@ -1159,6 +1170,8 @@ impl Shell {
                                 let chip_owner = owner.clone();
                                 let open_path = fpath.clone();
                                 let chip_tip = fpath.clone();
+                                let chip_menu_owner = owner.clone();
+                                let chip_menu_path = fpath.clone();
                                 file_chips = file_chips.child(
                                     div()
                                         .id(SharedString::from(format!(
@@ -1188,7 +1201,16 @@ impl Shell {
                                                 );
                                             });
                                         })
-                                        .child(short_name),
+                                        .child(short_name)
+                                        .context_menu(move |menu, _, _| {
+                                            crate::ui::file_viewer::build_file_context_menu(
+                                                menu,
+                                                chip_menu_owner.clone(),
+                                                chip_menu_path.clone(),
+                                                None,
+                                                true,
+                                            )
+                                        }),
                                 );
                             }
                             if overflow_files > 0 {
