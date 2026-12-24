@@ -11,6 +11,7 @@ mod quota;
 mod settings;
 mod sidebar;
 mod skills_panel;
+mod syntax;
 mod workspace_tools;
 
 use agents::{AgentManager, PendingTurn, TurnSummary};

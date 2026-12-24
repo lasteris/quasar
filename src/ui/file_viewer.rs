@@ -1,4 +1,6 @@
+use crate::ui::syntax::highlight_lines;
 use crate::ui::*;
+use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TextView;
 use std::path::Path;
@@ -807,10 +809,10 @@ impl Shell {
             } else if let Some(text) = &self.file_viewer.content {
                 let target_line = self.file_viewer.target_line;
                 let is_md = is_markdown_path(&self.file_viewer.active_display);
-                let show_plain_lines =
-                    target_line.is_some() || (is_md && self.file_viewer.raw_mode);
+                let render_as_md = is_md && target_line.is_none() && !self.file_viewer.raw_mode;
                 let lang = lang_for_extension(&self.file_viewer.active_display);
-                if show_plain_lines {
+                if !render_as_md {
+                    let highlights = highlight_lines(text, lang, colors);
                     let mut rows = div()
                         .id("fv-body-scroll")
                         .size_full()
@@ -829,8 +831,17 @@ impl Shell {
                         let is_target = target_line == Some(ln);
                         let line_ref = format!("{display_for_ref}:{ln}");
                         let line_ref_toast = line_ref.clone();
+                        let line_hl = highlights.get(idx).cloned().unwrap_or_default();
+                        let code_el = if line_hl.is_empty() {
+                            line_text.to_owned().into_any_element()
+                        } else {
+                            StyledText::new(line_text.to_owned())
+                                .with_highlights(line_hl)
+                                .into_any_element()
+                        };
                         rows = rows.child(
                             div()
+                                .flex_shrink_0()
                                 .px_4()
                                 .py(px(1.))
                                 .flex()
@@ -878,13 +889,14 @@ impl Shell {
                                         .min_w_0()
                                         .text_xs()
                                         .text_color(rgb(colors.text))
-                                        .child(line_text.to_owned()),
+                                        .child(code_el),
                                 ),
                         );
                     }
                     rows.when(self.file_viewer.truncated, |d| {
                         d.child(
                             div()
+                                .flex_shrink_0()
                                 .px_4()
                                 .py_2()
                                 .text_xs()
@@ -893,7 +905,7 @@ impl Shell {
                         )
                     })
                     .into_any_element()
-                } else if is_md {
+                } else {
                     let md_text = text.clone();
                     let link_owner = cx.entity().downgrade();
                     let base_dir = self
@@ -969,34 +981,7 @@ impl Shell {
                         .when(self.file_viewer.truncated, |d| {
                             d.child(
                                 div()
-                                    .px_4()
-                                    .py_2()
-                                    .text_xs()
-                                    .text_color(rgb(colors.muted))
-                                    .child("Показана первая часть файла. Нажмите «В IDE» для полного просмотра."),
-                            )
-                        })
-                        .into_any_element()
-                } else {
-                    let fenced = format!("```{lang}\n{text}\n```");
-                    div()
-                        .id("fv-body-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.file_viewer.body_scroll)
-                        .on_scroll(cx.listener(|_, _, _, cx| {
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .p_4()
-                                .pr_6()
-                                .text_xs()
-                                .child(TextView::markdown("fv-markdown-preview", fenced)),
-                        )
-                        .when(self.file_viewer.truncated, |d| {
-                            d.child(
-                                div()
+                                    .flex_shrink_0()
                                     .px_4()
                                     .py_2()
                                     .text_xs()
@@ -1056,6 +1041,7 @@ impl Shell {
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("fv-item-{idx}")))
+                            .flex_shrink_0()
                             .px_3()
                             .py_1p5()
                             .rounded_lg()
