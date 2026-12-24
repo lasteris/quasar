@@ -1455,6 +1455,17 @@ impl Shell {
                                     .items_center()
                                     .gap_1()
                                     .child(
+                                        Button::new("open-overview-from-projects")
+                                            .label("Обзор")
+                                            .ghost()
+                                            .small()
+                                            .tooltip("Открыть главную страницу (Ctrl+Shift+H)")
+                                            .disabled(!self.loaded)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_overview(window, cx);
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("new-chat-global")
                                             .icon(IconName::SquarePen)
                                             .ghost()

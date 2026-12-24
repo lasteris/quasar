@@ -519,6 +519,46 @@ impl Shell {
                                             cx.notify();
                                         })),
                                 ),
+                        )
+                        .child(
+                            div()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(rgb(colors.border_subtle))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().text_sm().child("Открывать при запуске"))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(colors.muted))
+                                                .child("Главная страница «Обзор пространства» или последний открытый чат"),
+                                        ),
+                                )
+                                .child({
+                                    let overview_start =
+                                        self.workspace.settings.open_overview_on_start;
+                                    Button::new("toggle-overview-on-start")
+                                        .label(if overview_start {
+                                            "Главная"
+                                        } else {
+                                            "Последний чат"
+                                        })
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.workspace.settings.open_overview_on_start =
+                                                !this.workspace.settings.open_overview_on_start;
+                                            this.save();
+                                            cx.notify();
+                                        }))
+                                }),
                         ),
                 )
                 .child(

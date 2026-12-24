@@ -12,6 +12,7 @@ enum PaletteAction {
     NewGroup,
     ToggleTheme,
     OpenProjects,
+    OpenOverview,
     OpenFile(String),
     OpenFilePicker,
     ToggleZenMode,
@@ -202,6 +203,12 @@ impl Shell {
                 subtitle: "Открыть список проектов, групп и чатов".into(),
                 badge: Some("Ctrl+P".into()),
                 action: PaletteAction::OpenProjects,
+            },
+            PaletteEntry {
+                title: "Обзор пространства (главная)".into(),
+                subtitle: "Перейти на стартовую страницу с проектами и активными агентами".into(),
+                badge: Some("Ctrl+Shift+H".into()),
+                action: PaletteAction::OpenOverview,
             },
             PaletteEntry {
                 title: "Режим чтения (Zen Mode)".into(),
@@ -429,6 +436,7 @@ impl Shell {
                 cx.notify();
             }
             PaletteAction::OpenProjects => self.open_projects_popup(window, cx),
+            PaletteAction::OpenOverview => self.open_overview(window, cx),
             PaletteAction::OpenFile(rel) => self.open_file_preview(&rel, None, window, cx),
             PaletteAction::OpenFilePicker => self.open_file_picker(window, cx),
             PaletteAction::ToggleZenMode => {
@@ -875,6 +883,12 @@ impl Shell {
                     if self.loaded {
                         self.zen_mode = !self.zen_mode;
                         cx.notify();
+                    }
+                    return;
+                }
+                "h" if event.keystroke.modifiers.shift => {
+                    if self.loaded {
+                        self.open_overview(window, cx);
                     }
                     return;
                 }
@@ -1452,6 +1466,7 @@ impl Shell {
                     ("Ctrl+P / Ctrl+B", "Проекты, группы и чаты"),
                     ("Ctrl+Tab", "Недавние чаты (MRU)"),
                     ("Ctrl+O", "Открыть файл проекта / предпросмотр"),
+                    ("Ctrl+Shift+H", "Главная страница «Обзор пространства»"),
                     ("Ctrl+F", "Поиск по текущему чату"),
                     ("Alt+↑ / Alt+↓", "Переход между вашими сообщениями"),
                     ("Alt+A", "Чат, требующий внимания"),

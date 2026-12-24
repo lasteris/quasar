@@ -527,6 +527,21 @@ impl Shell {
         }
     }
 
+    pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_current_scroll_position(cx);
+        self.workspace.selected_chat = None;
+        self.scroller_chat = None;
+        self.projects_popup_open = false;
+        self.palette_open = false;
+        self.switcher_open = false;
+        self.composer_popup_open = false;
+        self.find_open = false;
+        self.file_viewer.open = false;
+        self.focus_handle.focus(window, cx);
+        self.save();
+        cx.notify();
+    }
+
     fn select_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.mru_cycle_index = 0;
         self.select_chat_inner(id, true, window, cx);

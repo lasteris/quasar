@@ -88,6 +88,8 @@ pub struct AppSettings {
     pub openai_api_key: String,
     #[serde(default = "default_openai_base_url")]
     pub openai_base_url: String,
+    #[serde(default)]
+    pub open_overview_on_start: bool,
 }
 
 impl Default for AppSettings {
@@ -105,6 +107,7 @@ impl Default for AppSettings {
             glm_base_url: default_glm_base_url(),
             openai_api_key: String::new(),
             openai_base_url: default_openai_base_url(),
+            open_overview_on_start: false,
         }
     }
 }

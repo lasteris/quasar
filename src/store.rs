@@ -131,6 +131,9 @@ impl Store {
             );
         }
         sanitize_loaded_workspace(&mut ws);
+        if ws.settings.open_overview_on_start {
+            ws.selected_chat = None;
+        }
         ws.validate()?;
         Ok(ws)
     }
