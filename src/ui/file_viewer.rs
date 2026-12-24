@@ -760,6 +760,42 @@ impl Shell {
                 )
         };
 
+        let active_scroll = if in_preview {
+            &self.file_viewer.body_scroll
+        } else {
+            &self.file_viewer.list_scroll
+        };
+        let scroll_max = active_scroll.max_offset();
+        let scroll_view = active_scroll.bounds().size;
+        let scroll_off = active_scroll.offset();
+        let scrollbar = if scroll_max.y > px(1.0) && scroll_view.height > px(1.0) {
+            let max_y = f32::from(scroll_max.y);
+            let view_h = f32::from(scroll_view.height);
+            let track_h = (view_h - 16.0).max(24.0);
+            let thumb_h = ((view_h / (view_h + max_y)) * track_h).clamp(28.0, track_h);
+            let progress = (-f32::from(scroll_off.y) / max_y).clamp(0.0, 1.0);
+            let thumb_top = progress * (track_h - thumb_h);
+            Some(
+                div()
+                    .absolute()
+                    .top_2()
+                    .bottom_2()
+                    .right_1()
+                    .w(px(5.))
+                    .rounded_full()
+                    .child(
+                        div()
+                            .mt(px(thumb_top))
+                            .w(px(5.))
+                            .h(px(thumb_h))
+                            .rounded_full()
+                            .bg(rgb(colors.border)),
+                    ),
+            )
+        } else {
+            None
+        };
+
         let body: AnyElement = if in_preview {
             if let Some(err) = &self.file_viewer.error {
                 div()
@@ -780,9 +816,13 @@ impl Shell {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.file_viewer.body_scroll)
+                        .on_scroll(cx.listener(|_, _, _, cx| {
+                            cx.notify();
+                        }))
                         .flex()
                         .flex_col()
-                        .py_2();
+                        .py_2()
+                        .pr_4();
                     let display_for_ref = self.file_viewer.active_display.clone();
                     for (idx, line_text) in text.lines().enumerate() {
                         let ln = idx + 1;
@@ -867,9 +907,13 @@ impl Shell {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.file_viewer.body_scroll)
+                        .on_scroll(cx.listener(|_, _, _, cx| {
+                            cx.notify();
+                        }))
                         .child(
                             div()
                                 .p_5()
+                                .pr_6()
                                 .text_sm()
                                 .line_height(relative(1.55))
                                 .child(
@@ -940,9 +984,13 @@ impl Shell {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.file_viewer.body_scroll)
+                        .on_scroll(cx.listener(|_, _, _, cx| {
+                            cx.notify();
+                        }))
                         .child(
                             div()
                                 .p_4()
+                                .pr_6()
                                 .text_xs()
                                 .child(TextView::markdown("fv-markdown-preview", fenced)),
                         )
@@ -974,7 +1022,11 @@ impl Shell {
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.file_viewer.list_scroll)
+                .on_scroll(cx.listener(|_, _, _, cx| {
+                    cx.notify();
+                }))
                 .p_2()
+                .pr_4()
                 .flex()
                 .flex_col()
                 .gap_0p5();
@@ -1096,7 +1148,15 @@ impl Shell {
                     .flex_col()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(header)
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(body)
+                            .children(scrollbar),
+                    )
                     .child(
                         div()
                             .px_4()
