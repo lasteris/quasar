@@ -46,6 +46,17 @@ struct PaletteEntry {
 
 impl Shell {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self
+            .workspace
+            .selected_chat
+            .as_ref()
+            .and_then(|id| self.workspace.chats.iter().find(|c| &c.id == id))
+            .cloned()
+            && !chat.folders.is_empty()
+        {
+            let key = Self::file_index_cache_key(chat.ssh_host.as_deref(), &chat.folders);
+            self.ensure_file_index(&key, &chat.folders, chat.ssh_host.as_deref());
+        }
         self.palette_open = true;
         self.palette_selected = 0;
         self.palette_scroll.scroll_to_item(0);
@@ -796,7 +807,17 @@ impl Shell {
                 })
                 .map(|c| c.id.clone())
         });
-        if let Some(id) = unread_target {
+        // Priority 3: chats currently busy working (when no permission/unread needs action)
+        let target = unread_target.or_else(|| {
+            self.workspace
+                .chats
+                .iter()
+                .find(|c| {
+                    Some(c.id.as_str()) != current && self.agents.get(&c.id).is_some_and(|a| a.busy)
+                })
+                .map(|c| c.id.clone())
+        });
+        if let Some(id) = target {
             self.select_chat(&id, window, cx);
             true
         } else {
@@ -1385,9 +1406,26 @@ impl Shell {
                             .bg(rgb(colors.panel))
                             .border_t_1()
                             .border_color(rgb(colors.border_subtle))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
                             .text_xs()
                             .text_color(rgb(colors.muted))
-                            .child("↑↓ — выбор · Enter — открыть · @ файлы · # проекты · > команды · Esc — закрыть"),
+                            .child("↑↓ — выбор · Enter — открыть · @ файлы · # проекты · > команды")
+                            .child(
+                                div()
+                                    .id("palette-open-shortcuts")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(colors.text)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.palette_open = false;
+                                        this.shortcuts_open = true;
+                                        cx.notify();
+                                    }))
+                                    .child("? — хоткеи"),
+                            ),
                     )
                     .with_animation(
                         "palette-enter",

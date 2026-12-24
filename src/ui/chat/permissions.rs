@@ -37,13 +37,12 @@ impl Shell {
                 )))
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(live) = this.agents.get_mut(&chat_id) {
-                        if let Some(handle) = &live.handle {
-                            handle.answer_permission(request.clone(), Some(option_id.clone()));
-                        }
-                        live.permissions.retain(|p| p.id != request);
-                    }
-                    cx.notify();
+                    this.answer_chat_permission_option(
+                        &chat_id,
+                        request.clone(),
+                        option_id.clone(),
+                        cx,
+                    );
                 }));
                 if option.is_primary {
                     button = button.primary();

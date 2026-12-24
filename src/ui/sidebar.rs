@@ -1,5 +1,7 @@
+use super::chat::SPINNER_FRAMES;
 use super::*;
 use gpui_kit::assets::IconName;
+use quasar::format::format_duration_short;
 use quasar::model::{Group, Project};
 
 #[derive(Clone)]
@@ -657,101 +659,464 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1();
-        let perm_count = self
-            .workspace
-            .chats
-            .iter()
-            .filter(|c| {
-                self.agents
-                    .get(&c.id)
-                    .is_some_and(|a| !a.permissions.is_empty())
-            })
-            .count();
-        let busy_count = self
-            .workspace
-            .chats
-            .iter()
-            .filter(|c| self.agents.get(&c.id).is_some_and(|a| a.busy))
-            .count();
-        let unread_count = self
-            .workspace
-            .chats
-            .iter()
-            .filter(|c| self.agents.get(&c.id).is_some_and(|a| a.unread))
-            .count();
-        if perm_count > 0 || busy_count > 0 || unread_count > 0 {
-            let needs_action = perm_count > 0 || unread_count > 0;
+        let current_chat_id = self.workspace.selected_chat.as_deref();
+        let spinner = SPINNER_FRAMES[self.live_tick_frame % SPINNER_FRAMES.len()];
+        let mut active_chats: Vec<(u8, String, String, String, String, Option<String>)> =
+            Vec::new();
+        let mut first_perm: Option<String> = None;
+        let mut first_busy: Option<String> = None;
+        let mut first_unread: Option<String> = None;
+        let mut perm_count = 0usize;
+        let mut busy_count = 0usize;
+        let mut unread_count = 0usize;
+        for chat in &self.workspace.chats {
+            let Some(live) = self.agents.get(&chat.id) else {
+                continue;
+            };
+            let is_perm = !live.permissions.is_empty();
+            let is_busy = live.busy;
+            let is_unread = live.unread;
+            if !is_perm && !is_busy && !is_unread {
+                continue;
+            }
+            let is_current = current_chat_id == Some(chat.id.as_str());
+            if is_perm {
+                perm_count += 1;
+                if first_perm.is_none() || (!is_current && first_perm.as_deref() == current_chat_id)
+                {
+                    first_perm = Some(chat.id.clone());
+                }
+            }
+            if is_busy {
+                busy_count += 1;
+                if first_busy.is_none() || (!is_current && first_busy.as_deref() == current_chat_id)
+                {
+                    first_busy = Some(chat.id.clone());
+                }
+            }
+            if is_unread {
+                unread_count += 1;
+                if first_unread.is_none()
+                    || (!is_current && first_unread.as_deref() == current_chat_id)
+                {
+                    first_unread = Some(chat.id.clone());
+                }
+            }
+            let priority = if is_perm {
+                0
+            } else if is_busy {
+                1
+            } else {
+                2
+            };
+            let project_name = self
+                .workspace
+                .projects
+                .iter()
+                .find(|p| p.id == chat.project_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let detail = if is_perm {
+                live.permissions
+                    .first()
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| "Ожидает подтверждения".into())
+            } else if is_busy {
+                let phase = if live.phase.trim().is_empty() {
+                    "Работает…"
+                } else {
+                    live.phase.trim()
+                };
+                phase.to_owned()
+            } else {
+                "Есть новый ответ".into()
+            };
+            let elapsed = if is_busy || is_perm {
+                live.turn_started_at
+                    .map(|t| format_duration_short(t.elapsed()))
+            } else {
+                None
+            };
+            active_chats.push((
+                priority,
+                chat.id.clone(),
+                chat.title.clone(),
+                project_name,
+                detail,
+                elapsed,
+            ));
+        }
+        active_chats.sort_by_key(|a| a.0);
+
+        if !active_chats.is_empty() {
+            let collapsed = self.projects_active_collapsed;
             let accent = if perm_count > 0 {
                 colors.warning
-            } else {
+            } else if busy_count > 0 {
                 colors.brand
-            };
-            let bg = if perm_count > 0 {
-                colors.amber_bg
             } else {
-                colors.brand_soft
+                colors.green
             };
-            let mut parts = Vec::new();
-            if perm_count > 0 {
-                parts.push(format!("{perm_count} ждут"));
+            let mut chips = div().flex().items_center().gap_1();
+            if perm_count > 0
+                && let Some(target_id) = first_perm
+            {
+                chips = chips.child(
+                    div()
+                        .id("active-chip-perm")
+                        .px_2()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(rgb(colors.amber_bg))
+                        .border_1()
+                        .border_color(rgb(colors.warning))
+                        .cursor_pointer()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(colors.warning))
+                        .hover(|s| s.opacity(0.85))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Перейти к чату, ожидающему разрешения",
+                            )
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.select_chat(&target_id, window, cx);
+                        }))
+                        .child(format!("{perm_count} ждут")),
+                );
             }
-            if busy_count > 0 {
-                parts.push(format!("{busy_count} в работе"));
+            if busy_count > 0
+                && let Some(target_id) = first_busy
+            {
+                chips = chips.child(
+                    div()
+                        .id("active-chip-busy")
+                        .px_2()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(rgb(colors.brand_soft))
+                        .border_1()
+                        .border_color(rgb(colors.brand))
+                        .cursor_pointer()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(colors.brand))
+                        .hover(|s| s.opacity(0.85))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Перейти к работающему чату")
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.select_chat(&target_id, window, cx);
+                        }))
+                        .child(format!("{busy_count} в работе")),
+                );
             }
-            if unread_count > 0 {
-                parts.push(format!("{unread_count} новых"));
+            if unread_count > 0
+                && let Some(target_id) = first_unread
+            {
+                chips = chips.child(
+                    div()
+                        .id("active-chip-unread")
+                        .px_2()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(rgb(colors.green_bg))
+                        .border_1()
+                        .border_color(rgb(colors.green))
+                        .cursor_pointer()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(colors.green))
+                        .hover(|s| s.opacity(0.85))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Перейти к чату с новым ответом",
+                            )
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.select_chat(&target_id, window, cx);
+                        }))
+                        .child(format!("{unread_count} новых")),
+                );
             }
-            list = list.child(
-                div()
-                    .id("sidebar-attention-banner")
-                    .mt_1()
-                    .mb_2()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded_full()
-                    .bg(rgb(bg))
-                    .border_1()
+
+            let mut section = div()
+                .mt_1()
+                .mb_2()
+                .rounded_xl()
+                .overflow_hidden()
+                .bg(rgb(colors.panel))
+                .border_1()
+                .border_color(rgb(colors.border_subtle))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("projects-active-header")
+                        .px_2p5()
+                        .py_1p5()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .hover(|s| s.bg(rgb(colors.card)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.projects_active_collapsed = !this.projects_active_collapsed;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .size(px(13.))
+                                    .text_color(rgb(colors.muted)),
+                                )
+                                .child(div().size(px(6.)).rounded_full().bg(rgb(accent)))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(colors.text))
+                                        .child("Активные сейчас"),
+                                ),
+                        )
+                        .child(chips),
+                );
+
+            if !collapsed {
+                let overflow = active_chats.len().saturating_sub(6);
+                let mut rows = div()
+                    .px_1p5()
+                    .pb_1p5()
+                    .pt_1()
+                    .border_t_1()
                     .border_color(rgb(colors.border_subtle))
-                    .cursor_pointer()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .hover(|s| s.border_color(rgb(accent)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.jump_to_attention_chat(window, cx);
-                    }))
-                    .child(
+                    .flex_col()
+                    .gap_1();
+                for (priority, chat_id, title, project_name, detail, elapsed) in
+                    active_chats.into_iter().take(6)
+                {
+                    let (glyph, glyph_color) = match priority {
+                        0 => ("⚠", colors.warning),
+                        1 => (spinner, colors.brand),
+                        _ => ("●", colors.green),
+                    };
+                    let open_id = chat_id.clone();
+                    let approve_id = chat_id.clone();
+                    let deny_id = chat_id.clone();
+                    let stop_id = chat_id.clone();
+                    let is_current = current_chat_id == Some(chat_id.as_str());
+                    let detail_text = match elapsed {
+                        Some(el) => format!("{detail} · {el}"),
+                        None => detail,
+                    };
+                    rows = rows.child(
                         div()
+                            .id(SharedString::from(format!("active-chat-row-{chat_id}")))
+                            .px_2()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .when(is_current, |s| s.bg(rgb(colors.selected)))
+                            .hover(|s| s.bg(rgb(colors.card)))
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap_2()
-                            .min_w_0()
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(accent)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_chat(&open_id, window, cx);
+                            }))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(colors.text))
-                                    .text_ellipsis()
-                                    .child(parts.join(" · ")),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .pt(px(1.))
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(glyph_color))
+                                            .child(glyph),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(colors.text))
+                                                            .text_ellipsis()
+                                                            .child(title),
+                                                    )
+                                                    .when(!project_name.is_empty(), |r| {
+                                                        r.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .px_1()
+                                                                .rounded_sm()
+                                                                .bg(rgb(colors.card))
+                                                                .text_xs()
+                                                                .text_color(rgb(colors.muted))
+                                                                .child(project_name),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(colors.muted))
+                                                    .text_ellipsis()
+                                                    .child(detail_text),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(priority == 0, |acts| {
+                                        let aid = approve_id.clone();
+                                        let did = deny_id.clone();
+                                        acts.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "active-perm-ok-{chat_id}"
+                                                )))
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_md()
+                                                .bg(rgb(colors.green_bg))
+                                                .border_1()
+                                                .border_color(rgb(colors.green))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(colors.green))
+                                                .hover(|s| s.opacity(0.85))
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "Разрешить",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.answer_chat_permission(&aid, true, cx);
+                                                }))
+                                                .child("✓"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "active-perm-no-{chat_id}"
+                                                )))
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_md()
+                                                .bg(rgb(colors.error_bg))
+                                                .border_1()
+                                                .border_color(rgb(colors.error_text))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(colors.error_text))
+                                                .hover(|s| s.opacity(0.85))
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "Отклонить",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.answer_chat_permission(&did, false, cx);
+                                                }))
+                                                .child("×"),
+                                        )
+                                    })
+                                    .when(priority == 1, |acts| {
+                                        acts.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "active-stop-{chat_id}"
+                                                )))
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_md()
+                                                .bg(rgb(colors.card))
+                                                .border_1()
+                                                .border_color(rgb(colors.border_subtle))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .text_color(rgb(colors.muted))
+                                                .hover(|s| {
+                                                    s.border_color(rgb(colors.error_text))
+                                                        .text_color(rgb(colors.error_text))
+                                                })
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "Остановить агента",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.stop(&stop_id, cx);
+                                                }))
+                                                .child("■"),
+                                        )
+                                    }),
                             ),
-                    )
-                    .when(needs_action, |s| {
-                        s.child(
-                            div()
-                                .px_1p5()
-                                .py(px(1.))
-                                .rounded_sm()
-                                .bg(rgb(colors.panel))
-                                .border_1()
-                                .border_color(rgb(colors.border_subtle))
-                                .text_xs()
-                                .text_color(rgb(colors.muted))
-                                .child("Alt+A"),
-                        )
-                    }),
-            );
+                    );
+                }
+                if overflow > 0 {
+                    rows = rows.child(
+                        div()
+                            .px_2()
+                            .pt_0p5()
+                            .text_xs()
+                            .text_color(rgb(colors.muted))
+                            .child(format!("Ещё {overflow} активных…")),
+                    );
+                }
+                section = section.child(rows);
+            }
+
+            list = list.child(section);
         }
         let pinned_projects: Vec<Project> = self
             .workspace
@@ -1250,6 +1615,18 @@ impl Shell {
                                     .items_center()
                                     .gap_3()
                                     .child("↑↓ — выбор · Enter — открыть · Esc — закрыть")
+                                    .child(
+                                        div()
+                                            .id("projects-open-shortcuts")
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(rgb(colors.text)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.projects_popup_open = false;
+                                                this.shortcuts_open = true;
+                                                cx.notify();
+                                            }))
+                                            .child("? — хоткеи"),
+                                    )
                                     .child(chat::version_badge("sidebar-version-badge", colors)),
                             ),
                     )

@@ -143,17 +143,33 @@ impl Shell {
                                 .child(if waiting_perm { "⚠" } else { spinner }),
                         )
                     })
-                    .child(
+                    .child({
+                        let rename_id = id.clone();
                         div()
+                            .id("header-chat-title")
                             .min_w_0()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(colors.text))
                             .text_ellipsis()
-                            .child(chat_ref.title.clone()),
-                    )
+                            .hover(|s| s.bg(rgb(colors.card)))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Нажмите, чтобы переименовать чат",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit(EditKind::Chat(rename_id.clone()), window, cx);
+                            }))
+                            .child(chat_ref.title.clone())
+                    })
                     .when(!project_name.is_empty(), |row| {
-                        let tip = all_folders_tooltip.clone();
+                        let tip = format!("{all_folders_tooltip}\nНажмите, чтобы открыть проекты");
                         row.child(
                             div()
                                 .id("header-project-pill")
@@ -164,12 +180,22 @@ impl Shell {
                                 .bg(rgb(colors.card))
                                 .border_1()
                                 .border_color(rgb(colors.border_subtle))
+                                .cursor_pointer()
                                 .text_xs()
                                 .text_color(rgb(colors.muted))
+                                .hover(|s| {
+                                    s.border_color(rgb(colors.brand))
+                                        .text_color(rgb(colors.text))
+                                })
                                 .tooltip(move |window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(tip.clone())
                                         .build(window, cx)
                                 })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.loaded {
+                                        this.open_projects_popup(window, cx);
+                                    }
+                                }))
                                 .child(project_name.clone()),
                         )
                     })
@@ -725,7 +751,9 @@ impl Shell {
             None
         };
 
-        let busy_pill: Option<AnyElement> = if !zen && busy {
+        let permission_cards = self.render_permissions(&id, colors, cx);
+        let has_permissions = !permission_cards.is_empty();
+        let busy_pill: Option<AnyElement> = if !zen && busy && !has_permissions {
             let live_ref = self.agents.get(&id);
             let live_strip_phase = live_ref
                 .map(|a| a.phase.as_str())
@@ -764,6 +792,7 @@ impl Shell {
                 telemetry.push(live_strip_model);
             }
             let telemetry_text = telemetry.join(" · ");
+            let pill_stop_id = id.clone();
             Some(
                 div()
                     .absolute()
@@ -815,10 +844,31 @@ impl Shell {
                             })
                             .child(
                                 div()
+                                    .id("busy-pill-stop")
                                     .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .bg(rgb(colors.card))
+                                    .border_1()
+                                    .border_color(rgb(colors.border_subtle))
+                                    .cursor_pointer()
                                     .text_xs()
                                     .text_color(rgb(colors.muted))
-                                    .child("Ctrl+L · Esc"),
+                                    .hover(|s| {
+                                        s.border_color(rgb(colors.error_text))
+                                            .text_color(rgb(colors.error_text))
+                                    })
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Остановить агента (Esc)",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.stop(&pill_stop_id, cx);
+                                    }))
+                                    .child("■"),
                             ),
                     )
                     .into_any_element(),
@@ -928,8 +978,7 @@ impl Shell {
 
         pane = pane.child(messages_area);
 
-        let permission_cards = self.render_permissions(&id, colors, cx);
-        if !permission_cards.is_empty() {
+        if has_permissions {
             let mut perms = div()
                 .id("chat-permissions-scroll")
                 .max_h(px(420.))

@@ -16,6 +16,7 @@ pub(super) struct FileViewerState {
     pub active_display: String,
     pub target_line: Option<usize>,
     pub content: Option<String>,
+    pub raw_mode: bool,
     pub truncated: bool,
     pub error: Option<String>,
 }
@@ -34,10 +35,22 @@ impl FileViewerState {
             active_display: String::new(),
             target_line: None,
             content: None,
+            raw_mode: false,
             truncated: false,
             error: None,
         }
     }
+}
+
+fn is_markdown_path(path: &str) -> bool {
+    matches!(
+        Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("md" | "markdown" | "mdx")
+    )
 }
 
 fn lang_for_extension(path: &str) -> &'static str {
@@ -107,6 +120,7 @@ impl Shell {
         self.file_viewer.active_display.clear();
         self.file_viewer.target_line = None;
         self.file_viewer.content = None;
+        self.file_viewer.raw_mode = false;
         self.file_viewer.truncated = false;
         self.file_viewer.error = None;
         self.file_viewer.selected = 0;
@@ -149,6 +163,7 @@ impl Shell {
         self.file_viewer.active_path = Some(full_path.to_string_lossy().into_owned());
         self.file_viewer.active_display = display;
         self.file_viewer.target_line = line;
+        self.file_viewer.raw_mode = false;
         if let Some(ln) = line {
             self.file_viewer
                 .body_scroll
@@ -334,10 +349,18 @@ impl Shell {
                         )
                         .child(
                             div()
+                                .id("fv-header-path")
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
+                                .tooltip({
+                                    let tip = full_path.clone();
+                                    move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    }
+                                })
                                 .child(
                                     div()
                                         .text_sm()
@@ -361,6 +384,29 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap_1p5()
+                        .when(
+                            is_markdown_path(&self.file_viewer.active_display)
+                                && self.file_viewer.target_line.is_none(),
+                            |row| {
+                                let raw = self.file_viewer.raw_mode;
+                                row.child(
+                                    Button::new("fv-toggle-raw")
+                                        .label(if raw { "Markdown" } else { "Plain" })
+                                        .ghost()
+                                        .small()
+                                        .tooltip(if raw {
+                                            "Показать отформатированный Markdown"
+                                        } else {
+                                            "Показать исходный текст (Plain)"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.file_viewer.raw_mode = !this.file_viewer.raw_mode;
+                                            this.file_viewer.body_scroll.scroll_to_item(0);
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
                         .when(is_dirty_file, |row| {
                             let diff_target = diff_target.clone();
                             row.child(
@@ -486,8 +532,11 @@ impl Shell {
                     .into_any_element()
             } else if let Some(text) = &self.file_viewer.content {
                 let target_line = self.file_viewer.target_line;
+                let is_md = is_markdown_path(&self.file_viewer.active_display);
+                let show_plain_lines =
+                    target_line.is_some() || (is_md && self.file_viewer.raw_mode);
                 let lang = lang_for_extension(&self.file_viewer.active_display);
-                if target_line.is_some() {
+                if show_plain_lines {
                     let mut rows = div()
                         .id("fv-body-scroll")
                         .size_full()
@@ -496,9 +545,12 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .py_2();
+                    let display_for_ref = self.file_viewer.active_display.clone();
                     for (idx, line_text) in text.lines().enumerate() {
                         let ln = idx + 1;
                         let is_target = target_line == Some(ln);
+                        let line_ref = format!("{display_for_ref}:{ln}");
+                        let line_ref_toast = line_ref.clone();
                         rows = rows.child(
                             div()
                                 .px_4()
@@ -512,13 +564,33 @@ impl Shell {
                                 })
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("fv-ln-{ln}")))
                                         .w(px(44.))
                                         .flex_shrink_0()
+                                        .cursor_pointer()
                                         .text_xs()
                                         .text_color(rgb(if is_target {
                                             colors.brand
                                         } else {
                                             colors.muted
+                                        }))
+                                        .hover(|s| s.text_color(rgb(colors.brand)))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Нажмите, чтобы скопировать путь:строка",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                line_ref.clone(),
+                                            ));
+                                            this.show_toast(
+                                                format!("Скопировано: {line_ref_toast}"),
+                                                false,
+                                                window,
+                                                cx,
+                                            );
                                         }))
                                         .child(ln.to_string()),
                                 )
@@ -543,6 +615,71 @@ impl Shell {
                         )
                     })
                     .into_any_element()
+                } else if is_md {
+                    let md_text = text.clone();
+                    let link_owner = cx.entity().downgrade();
+                    div()
+                        .id("fv-body-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.file_viewer.body_scroll)
+                        .child(
+                            div()
+                                .p_5()
+                                .text_sm()
+                                .line_height(relative(1.55))
+                                .child(
+                                    TextView::markdown("fv-markdown-rendered", md_text)
+                                        .on_link_click(move |url, event, window, cx| {
+                                            if let Some((path, line)) =
+                                                workspace_tools::parse_local_file_link(url.as_str())
+                                            {
+                                                let open_external = event.modifiers().control
+                                                    || event.modifiers().platform;
+                                                let _ = link_owner.update(cx, |this, cx| {
+                                                    if open_external {
+                                                        let folder = this
+                                                            .workspace
+                                                            .selected_chat
+                                                            .as_ref()
+                                                            .and_then(|id| {
+                                                                this.workspace
+                                                                    .chats
+                                                                    .iter()
+                                                                    .find(|c| &c.id == id)
+                                                            })
+                                                            .and_then(|c| c.folders.first())
+                                                            .map(String::as_str)
+                                                            .unwrap_or("");
+                                                        workspace_tools::open_file_at_line_in_editor(
+                                                            folder,
+                                                            &path,
+                                                            line,
+                                                            &this.workspace.settings.editor_command,
+                                                        );
+                                                    } else {
+                                                        this.open_file_preview(
+                                                            &path, line, window, cx,
+                                                        );
+                                                    }
+                                                });
+                                            } else {
+                                                cx.open_url(url.as_str());
+                                            }
+                                        }),
+                                ),
+                        )
+                        .when(self.file_viewer.truncated, |d| {
+                            d.child(
+                                div()
+                                    .px_4()
+                                    .py_2()
+                                    .text_xs()
+                                    .text_color(rgb(colors.muted))
+                                    .child("Показана первая часть файла. Нажмите «В IDE» для полного просмотра."),
+                            )
+                        })
+                        .into_any_element()
                 } else {
                     let fenced = format!("```{lang}\n{text}\n```");
                     div()
@@ -600,6 +737,7 @@ impl Shell {
                 for (idx, rel) in items.into_iter().enumerate() {
                     let is_sel = idx == selected;
                     let open_rel = rel.clone();
+                    let tip_rel = rel.replace('\\', "/");
                     let name = Path::new(&rel)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -625,6 +763,10 @@ impl Shell {
                                     .border_color(rgb(colors.brand))
                             })
                             .hover(|s| s.bg(rgb(colors.selected)))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip_rel.clone())
+                                    .build(window, cx)
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_file_preview(&open_rel, None, window, cx);
                             }))

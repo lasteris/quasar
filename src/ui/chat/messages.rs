@@ -405,6 +405,7 @@ impl Shell {
                                     if is_local_for_tools {
                                         let open_folder = project_folder_for_tools.clone();
                                         let open_path = path.clone();
+                                        let tip_path = path.clone();
                                         let open_editor = editor_cmd_for_tools.clone();
                                         let tool_file_owner = owner.clone();
                                         let file_label = std::path::Path::new(&open_path)
@@ -424,9 +425,11 @@ impl Shell {
                                                 .text_color(rgb(colors.cyan))
                                                 .hover(|s| s.underline())
                                                 .text_ellipsis()
-                                                .tooltip(|window, cx| {
+                                                .tooltip(move |window, cx| {
                                                     gpui_kit::component::tooltip::Tooltip::new(
-                                                        "Клик — предпросмотр · Ctrl+клик — в IDE",
+                                                        format!(
+                                                            "{tip_path}\nКлик — предпросмотр · Ctrl+клик — в IDE"
+                                                        ),
                                                     )
                                                     .build(window, cx)
                                                 })
@@ -1155,6 +1158,7 @@ impl Shell {
                                     .unwrap_or_else(|| fpath.clone());
                                 let chip_owner = owner.clone();
                                 let open_path = fpath.clone();
+                                let chip_tip = fpath.clone();
                                 file_chips = file_chips.child(
                                     div()
                                         .id(SharedString::from(format!(
@@ -1171,6 +1175,12 @@ impl Shell {
                                         .text_xs()
                                         .text_color(rgb(colors.cyan))
                                         .hover(|s| s.border_color(rgb(colors.brand)))
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                chip_tip.clone(),
+                                            )
+                                            .build(window, cx)
+                                        })
                                         .on_click(move |_, window, cx| {
                                             let _ = chip_owner.update(cx, |this, cx| {
                                                 this.open_file_preview(

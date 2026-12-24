@@ -222,7 +222,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = chat.id.clone();
-        let stop_id = id.clone();
         let busy = self.agents.get(&id).is_some_and(|a| a.busy);
         let has_draft = !chat.draft.trim().is_empty()
             || self
@@ -275,13 +274,27 @@ impl Shell {
                     .when(queued_count > 0, |row| {
                         row.child(
                             div()
+                                .id("bottom-bar-queue-chip")
                                 .px_2()
                                 .py_0p5()
                                 .rounded_full()
                                 .bg(rgb(colors.brand_soft))
+                                .border_1()
+                                .border_color(rgb(colors.brand_soft))
+                                .cursor_pointer()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(colors.brand))
+                                .hover(|s| s.border_color(rgb(colors.brand)))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Открыть очередь сообщений (Ctrl+L)",
+                                    )
+                                    .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_composer_popup(window, cx);
+                                }))
                                 .child(format!("В очереди: {queued_count}")),
                         )
                     })
@@ -299,71 +312,56 @@ impl Shell {
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(busy, |row| {
-                        row.child(
-                            Button::new("bar-stop")
-                                .label("Остановить")
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.stop(&stop_id, cx);
-                                })),
+                div().flex().items_center().gap_2().child(
+                    div()
+                        .id("open-composer-popup")
+                        .h(px(30.))
+                        .px_3()
+                        .rounded_full()
+                        .bg(rgb(if has_draft || !has_messages {
+                            colors.brand_soft
+                        } else {
+                            colors.card
+                        }))
+                        .border_1()
+                        .border_color(rgb(if has_draft {
+                            colors.brand
+                        } else {
+                            colors.border
+                        }))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(colors.text))
+                        .hover(|s| s.border_color(rgb(colors.brand)).bg(rgb(colors.brand_soft)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_composer_popup(window, cx);
+                        }))
+                        .when(has_draft, |btn| {
+                            btn.child(div().size(px(6.)).rounded_full().bg(rgb(colors.brand)))
+                        })
+                        .child(
+                            Icon::new(IconName::SquarePen)
+                                .size(px(13.))
+                                .text_color(rgb(colors.brand)),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("open-composer-popup")
-                            .h(px(30.))
-                            .px_3()
-                            .rounded_full()
-                            .bg(rgb(if has_draft || !has_messages {
-                                colors.brand_soft
-                            } else {
-                                colors.card
-                            }))
-                            .border_1()
-                            .border_color(rgb(if has_draft {
-                                colors.brand
-                            } else {
-                                colors.border
-                            }))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(colors.text))
-                            .hover(|s| s.border_color(rgb(colors.brand)).bg(rgb(colors.brand_soft)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_composer_popup(window, cx);
-                            }))
-                            .when(has_draft, |btn| {
-                                btn.child(div().size(px(6.)).rounded_full().bg(rgb(colors.brand)))
-                            })
-                            .child(
-                                Icon::new(IconName::SquarePen)
-                                    .size(px(13.))
-                                    .text_color(rgb(colors.brand)),
-                            )
-                            .child(trigger_label)
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .bg(rgb(colors.panel))
-                                    .border_1()
-                                    .border_color(rgb(colors.border))
-                                    .text_xs()
-                                    .text_color(rgb(colors.muted))
-                                    .child("Ctrl+L"),
-                            ),
-                    ),
+                        .child(trigger_label)
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .bg(rgb(colors.panel))
+                                .border_1()
+                                .border_color(rgb(colors.border))
+                                .text_xs()
+                                .text_color(rgb(colors.muted))
+                                .child("Ctrl+L"),
+                        ),
+                ),
             )
             .into_any_element()
     }
