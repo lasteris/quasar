@@ -348,6 +348,20 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+fn parse_line_fragment(fragment: Option<&str>) -> Option<usize> {
+    fragment.and_then(|frag| {
+        let stripped = frag
+            .strip_prefix('L')
+            .or_else(|| frag.strip_prefix('l'))
+            .unwrap_or(frag);
+        let digits: String = stripped
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<usize>().ok().filter(|&n| n > 0)
+    })
+}
+
 pub(super) fn parse_local_file_link(url: &str) -> Option<(String, Option<usize>)> {
     let trimmed = url.trim();
     let after_scheme = trimmed
@@ -358,17 +372,7 @@ pub(super) fn parse_local_file_link(url: &str) -> Option<(String, Option<usize>)
         Some((p, f)) => (p, Some(f)),
         None => (after_scheme.as_str(), None),
     };
-    let line = fragment.and_then(|frag| {
-        let stripped = frag
-            .strip_prefix('L')
-            .or_else(|| frag.strip_prefix('l'))
-            .unwrap_or(frag);
-        let digits: String = stripped
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        digits.parse::<usize>().ok().filter(|&n| n > 0)
-    });
+    let line = parse_line_fragment(fragment);
     let mut decoded = percent_decode_bytes(raw_path);
     // On Windows file:///C:/... produces "/C:/..." — strip leading slash before drive letter.
     let bytes = decoded.as_bytes();
@@ -379,6 +383,42 @@ pub(super) fn parse_local_file_link(url: &str) -> Option<(String, Option<usize>)
         return None;
     }
     Some((decoded, line))
+}
+
+pub(super) fn parse_relative_file_link(
+    url: &str,
+    base_dir: &Path,
+) -> Option<(String, Option<usize>)> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("file:")
+        || lower.starts_with("data:")
+    {
+        return None;
+    }
+    let (raw_path, fragment) = match trimmed.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (trimmed, None),
+    };
+    let raw_path = raw_path.split('?').next().unwrap_or(raw_path);
+    if raw_path.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode_bytes(raw_path);
+    let path_obj = Path::new(&decoded);
+    let resolved = if path_obj.is_absolute() {
+        path_obj.to_path_buf()
+    } else {
+        base_dir.join(path_obj)
+    };
+    let normalized = resolved.to_string_lossy().replace('\\', "/");
+    Some((normalized, parse_line_fragment(fragment)))
 }
 
 pub(super) fn open_file_in_editor(folder: &str, file_path: &str, editor_cmd: &str) {
@@ -1044,7 +1084,8 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_local_file_link;
+    use super::{parse_local_file_link, parse_relative_file_link};
+    use std::path::Path;
 
     #[test]
     fn parses_windows_file_url_with_line_range() {
@@ -1069,5 +1110,29 @@ mod tests {
             Some(("C:/repo/a.js".into(), None))
         );
         assert_eq!(parse_local_file_link("https://example.com/file.rs"), None);
+    }
+
+    #[test]
+    fn parses_relative_markdown_file_link_with_line_range() {
+        let base = Path::new("G:/youtrack/yt/recovered-source");
+        assert_eq!(
+            parse_relative_file_link("modules/app/Foo.java#L35-L82", base),
+            Some((
+                "G:/youtrack/yt/recovered-source/modules/app/Foo.java".into(),
+                Some(35)
+            ))
+        );
+        assert_eq!(
+            parse_relative_file_link("../lib/bar.jar", base),
+            Some((
+                "G:/youtrack/yt/recovered-source/../lib/bar.jar".into(),
+                None
+            ))
+        );
+        assert_eq!(
+            parse_relative_file_link("https://example.com/doc.md", base),
+            None
+        );
+        assert_eq!(parse_relative_file_link("#section-1", base), None);
     }
 }

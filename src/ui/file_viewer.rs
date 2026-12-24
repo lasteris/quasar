@@ -618,6 +618,12 @@ impl Shell {
                 } else if is_md {
                     let md_text = text.clone();
                     let link_owner = cx.entity().downgrade();
+                    let base_dir = self
+                        .file_viewer
+                        .active_path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).parent())
+                        .map(Path::to_path_buf);
                     div()
                         .id("fv-body-scroll")
                         .size_full()
@@ -631,9 +637,18 @@ impl Shell {
                                 .child(
                                     TextView::markdown("fv-markdown-rendered", md_text)
                                         .on_link_click(move |url, event, window, cx| {
-                                            if let Some((path, line)) =
-                                                workspace_tools::parse_local_file_link(url.as_str())
-                                            {
+                                            let target = workspace_tools::parse_local_file_link(
+                                                url.as_str(),
+                                            )
+                                            .or_else(|| {
+                                                base_dir.as_deref().and_then(|dir| {
+                                                    workspace_tools::parse_relative_file_link(
+                                                        url.as_str(),
+                                                        dir,
+                                                    )
+                                                })
+                                            });
+                                            if let Some((path, line)) = target {
                                                 let open_external = event.modifiers().control
                                                     || event.modifiers().platform;
                                                 let _ = link_owner.update(cx, |this, cx| {
