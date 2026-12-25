@@ -557,8 +557,40 @@ impl Shell {
             .filter(|st| st.dirty_count > 0)
             .count();
 
-        let metric_card = |label: &'static str, value: usize, color: u32| {
+        let first_busy_chat = self
+            .workspace
+            .chats
+            .iter()
+            .find(|c| self.agents.get(&c.id).is_some_and(|a| a.busy))
+            .map(|c| c.id.clone());
+        let first_dirty_repo: Option<(String, Option<String>)> = self
+            .git_status_cache
+            .iter()
+            .find(|(_, (_, st))| st.as_ref().is_some_and(|s| s.dirty_count > 0))
+            .and_then(|(key, _)| {
+                let (host_part, folder) = key.split_once('|')?;
+                let ssh_host = (host_part != "local").then(|| host_part.to_owned());
+                Some((folder.to_owned(), ssh_host))
+            });
+        let dirty_tooltip = match &first_dirty_repo {
+            Some((folder, _)) => {
+                let name = std::path::Path::new(folder)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| folder.clone());
+                format!("Открыть Git Diff: {name}")
+            }
+            None => "Нет репозиториев с изменениями".to_owned(),
+        };
+
+        let make_metric_card = |id: &'static str,
+                                label: &'static str,
+                                value: usize,
+                                color: u32,
+                                clickable: bool,
+                                tooltip_text: String| {
             div()
+                .id(id)
                 .flex_1()
                 .min_w(px(130.))
                 .p_3p5()
@@ -566,6 +598,14 @@ impl Shell {
                 .bg(rgb(colors.card))
                 .border_1()
                 .border_color(rgb(colors.border_subtle))
+                .when(clickable, |s| {
+                    s.cursor_pointer()
+                        .hover(|h| h.border_color(rgb(colors.brand)).bg(rgb(colors.elevated)))
+                })
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
+                        .build(window, cx)
+                })
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -869,34 +909,99 @@ impl Shell {
                             .flex()
                             .flex_wrap()
                             .gap_3()
-                            .child(metric_card("Проекты", project_count, colors.text))
-                            .child(metric_card(
-                                "Агенты в работе",
-                                active_count,
-                                if active_count > 0 {
-                                    colors.brand
+                            .child(
+                                make_metric_card(
+                                    "overview-metric-projects",
+                                    "Проекты",
+                                    project_count,
+                                    colors.text,
+                                    self.loaded,
+                                    "Открыть проекты и чаты (Ctrl+P)".into(),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if this.loaded {
+                                            this.open_projects_popup(window, cx);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child({
+                                let busy_target = first_busy_chat.clone();
+                                let tip = if busy_target.is_some() {
+                                    "Перейти к работающему агенту".into()
                                 } else {
-                                    colors.muted
-                                },
-                            ))
-                            .child(metric_card(
-                                "Ждут внимания",
-                                attention_count,
-                                if attention_count > 0 {
-                                    colors.warning
+                                    "Сейчас нет активных агентов".into()
+                                };
+                                make_metric_card(
+                                    "overview-metric-busy",
+                                    "Агенты в работе",
+                                    active_count,
+                                    if active_count > 0 {
+                                        colors.brand
+                                    } else {
+                                        colors.muted
+                                    },
+                                    busy_target.is_some(),
+                                    tip,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        if let Some(target) = busy_target.as_deref() {
+                                            this.select_chat(target, window, cx);
+                                        }
+                                    },
+                                ))
+                            })
+                            .child({
+                                let has_att = attention_count > 0;
+                                let tip = if has_att {
+                                    "Перейти к чату, требующему внимания (Alt+A)".into()
                                 } else {
-                                    colors.muted
-                                },
-                            ))
-                            .child(metric_card(
-                                "Грязных веток",
-                                dirty_repos,
-                                if dirty_repos > 0 {
-                                    colors.warning
-                                } else {
-                                    colors.green
-                                },
-                            )),
+                                    "Нет чатов, ожидающих внимания".into()
+                                };
+                                make_metric_card(
+                                    "overview-metric-attention",
+                                    "Ждут внимания",
+                                    attention_count,
+                                    if has_att {
+                                        colors.warning
+                                    } else {
+                                        colors.muted
+                                    },
+                                    has_att,
+                                    tip,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        if has_att {
+                                            this.jump_to_attention_chat(window, cx);
+                                        }
+                                    },
+                                ))
+                            })
+                            .child({
+                                let dirty_target = first_dirty_repo.clone();
+                                make_metric_card(
+                                    "overview-metric-dirty",
+                                    "Грязных веток",
+                                    dirty_repos,
+                                    if dirty_repos > 0 {
+                                        colors.warning
+                                    } else {
+                                        colors.green
+                                    },
+                                    dirty_target.is_some(),
+                                    dirty_tooltip.clone(),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some((folder, host)) = dirty_target.clone() {
+                                            this.open_git_diff(folder, host, cx);
+                                        }
+                                    },
+                                ))
+                            }),
                     )
                     .child(
                         div()
