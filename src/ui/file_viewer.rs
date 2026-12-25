@@ -179,6 +179,28 @@ fn is_markdown_path(path: &str) -> bool {
     )
 }
 
+fn is_svg_path(path: &str) -> bool {
+    matches!(
+        Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("svg")
+    )
+}
+
+fn is_raster_image_path(path: &str) -> bool {
+    matches!(
+        Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "ico" | "bmp")
+    )
+}
+
 fn lang_for_extension(path: &str) -> &'static str {
     let ext = Path::new(path)
         .extension()
@@ -300,16 +322,28 @@ impl Shell {
         } else {
             self.file_viewer.body_scroll.scroll_to_item(0);
         }
-        match read_file_preview(&full_path) {
-            Ok((text, truncated)) => {
-                self.file_viewer.content = Some(text);
-                self.file_viewer.truncated = truncated;
-                self.file_viewer.error = None;
-            }
-            Err(err) => {
+        if is_raster_image_path(&self.file_viewer.active_display) {
+            if full_path.is_file() {
                 self.file_viewer.content = None;
                 self.file_viewer.truncated = false;
-                self.file_viewer.error = Some(err);
+                self.file_viewer.error = None;
+            } else {
+                self.file_viewer.content = None;
+                self.file_viewer.truncated = false;
+                self.file_viewer.error = Some("Не удалось открыть изображение.".into());
+            }
+        } else {
+            match read_file_preview(&full_path) {
+                Ok((text, truncated)) => {
+                    self.file_viewer.content = Some(text);
+                    self.file_viewer.truncated = truncated;
+                    self.file_viewer.error = None;
+                }
+                Err(err) => {
+                    self.file_viewer.content = None;
+                    self.file_viewer.truncated = false;
+                    self.file_viewer.error = Some(err);
+                }
             }
         }
         self.focus_handle.focus(window, cx);
@@ -647,6 +681,29 @@ impl Shell {
                                 )
                             },
                         )
+                        .when(
+                            is_svg_path(&self.file_viewer.active_display)
+                                && self.file_viewer.target_line.is_none(),
+                            |row| {
+                                let raw = self.file_viewer.raw_mode;
+                                row.child(
+                                    Button::new("fv-toggle-svg-raw")
+                                        .label(if raw { "Preview" } else { "Code" })
+                                        .ghost()
+                                        .small()
+                                        .tooltip(if raw {
+                                            "Показать отрендеренный SVG"
+                                        } else {
+                                            "Показать исходный код SVG (XML)"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.file_viewer.raw_mode = !this.file_viewer.raw_mode;
+                                            this.file_viewer.body_scroll.scroll_to_item(0);
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
                         .when(is_dirty_file, |row| {
                             let diff_target = diff_target.clone();
                             row.child(
@@ -799,12 +856,48 @@ impl Shell {
         };
 
         let body: AnyElement = if in_preview {
+            let active_full_path = self.file_viewer.active_path.clone().unwrap_or_default();
+            let render_as_image = is_raster_image_path(&self.file_viewer.active_display)
+                || (is_svg_path(&self.file_viewer.active_display)
+                    && self.file_viewer.target_line.is_none()
+                    && !self.file_viewer.raw_mode);
             if let Some(err) = &self.file_viewer.error {
                 div()
                     .p_6()
                     .text_sm()
                     .text_color(rgb(colors.error_text))
                     .child(err.clone())
+                    .into_any_element()
+            } else if render_as_image {
+                let is_svg = is_svg_path(&self.file_viewer.active_display);
+                div()
+                    .size_full()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded_xl()
+                            .bg(rgb(colors.bg))
+                            .border_1()
+                            .border_color(rgb(colors.border_subtle))
+                            .p_6()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .child(
+                                img(PathBuf::from(active_full_path))
+                                    .max_w_full()
+                                    .max_h_full()
+                                    .when(is_svg, |el| el.min_w(px(120.)).min_h(px(120.)))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
                     .into_any_element()
             } else if let Some(text) = &self.file_viewer.content {
                 let target_line = self.file_viewer.target_line;
