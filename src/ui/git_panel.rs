@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::syntax::{highlight_lines, lang_for_extension};
-use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::Theme;
 use quasar::format::{
     DiffFileSection, GitChangedFile, GitCommitEntry, GitStatus, UnifiedDiffLineKind,
@@ -41,6 +41,7 @@ pub(super) struct GitDiffPanel {
     pub selected_commit: Option<String>,
     pub diff: String,
     pub parsed_diff: Vec<DiffFileSection>,
+    pub diff_generation: u64,
     pub filter_input: Entity<InputState>,
     pub commit_input: Entity<InputState>,
     pub confirm_discard: Option<String>,
@@ -67,6 +68,7 @@ impl GitDiffPanel {
             selected_commit: None,
             diff: String::new(),
             parsed_diff: Vec::new(),
+            diff_generation: 0,
             filter_input: cx.new(|cx| InputState::new(window, cx).placeholder("Фильтр файлов…")),
             commit_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Сообщение коммита…")),
@@ -86,6 +88,7 @@ impl GitDiffPanel {
             self.commits = snapshot.commits;
             self.parsed_diff = parse_unified_diff(&snapshot.diff);
             self.diff = snapshot.diff;
+            self.diff_generation = self.diff_generation.wrapping_add(1);
             self.error = snapshot.error;
             if snapshot.notice.is_some() {
                 self.notice = snapshot.notice;
@@ -700,19 +703,32 @@ impl Shell {
                                         .text_color(rgb(gutter_fg))
                                         .child(gutter_char),
                                 )
-                                .child(div().flex_1().min_w_0().text_color(rgb(text_fg)).child({
-                                    let hl = highlight_lines(&line.text, sec_lang, colors)
-                                        .into_iter()
-                                        .next()
-                                        .unwrap_or_default();
-                                    if hl.is_empty() {
-                                        line.text.clone().into_any_element()
-                                    } else {
-                                        StyledText::new(line.text.clone())
-                                            .with_highlights(hl)
-                                            .into_any_element()
-                                    }
-                                })),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .cursor_text()
+                                        .text_color(rgb(text_fg))
+                                        .child({
+                                            let hl = highlight_lines(&line.text, sec_lang, colors)
+                                                .into_iter()
+                                                .next()
+                                                .unwrap_or_default();
+                                            let sel_id = SharedString::from(format!(
+                                                "git-diff-line-{}-{rendered}",
+                                                self.git_panel.diff_generation
+                                            ));
+                                            let mut sel = SelectableText::new(
+                                                sel_id,
+                                                line.text.clone(),
+                                            )
+                                            .document_order(2_000_000 + rendered as u64);
+                                            if !hl.is_empty() {
+                                                sel = sel.highlights(hl);
+                                            }
+                                            sel
+                                        }),
+                                ),
                         );
                     }
                 }
@@ -1219,7 +1235,6 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -1418,7 +1433,8 @@ impl Shell {
                                     .label("×")
                                     .ghost()
                                     .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        TextSelection::clear(window, cx);
                                         this.git_panel.open = false;
                                         cx.notify();
                                     })),
@@ -1565,7 +1581,9 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .child(diff_header)
-                        .child(
+                        .child({
+                            let diff_menu_owner = cx.entity().downgrade();
+                            let diff_menu_full = self.git_panel.diff.clone();
                             div()
                                 .id("git-diff-scroll")
                                 .flex_1()
@@ -1574,8 +1592,61 @@ impl Shell {
                                 .p_2()
                                 .rounded_lg()
                                 .bg(rgb(colors.card))
-                                .child(diff_body),
-                        ),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.focus_handle.focus(window, cx);
+                                    }),
+                                )
+                                .context_menu(move |mut menu, window, cx| {
+                                    let selected = TextSelection::selected_text(window, cx)
+                                        .trim()
+                                        .to_string();
+                                    if !selected.is_empty() {
+                                        let o_sel = diff_menu_owner.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Копировать")
+                                                .icon(IconName::Copy)
+                                                .on_click(move |_, window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(selected.clone()),
+                                                    );
+                                                    let _ = o_sel.update(cx, |this, cx| {
+                                                        this.show_toast(
+                                                            "Текст скопирован",
+                                                            false,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    if !diff_menu_full.is_empty() {
+                                        let o_all = diff_menu_owner.clone();
+                                        let full = diff_menu_full.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Копировать весь diff")
+                                                .icon(IconName::Copy)
+                                                .on_click(move |_, window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(full.clone()),
+                                                    );
+                                                    let _ = o_all.update(cx, |this, cx| {
+                                                        this.show_toast(
+                                                            "Diff скопирован",
+                                                            false,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                })
+                                .child(diff_body)
+                        }),
                 ),
         );
 
@@ -1591,7 +1662,8 @@ impl Shell {
             .when(expanded, |d| d.p_2())
             .when(!expanded, |d| d.p_6())
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                TextSelection::clear(window, cx);
                 this.git_panel.open = false;
                 cx.notify();
             }))

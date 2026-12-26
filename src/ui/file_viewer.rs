@@ -1,8 +1,7 @@
 use crate::ui::syntax::{highlight_lines, lang_for_extension};
 use crate::ui::*;
-use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TextView;
+use gpui_kit::base::{SelectableText, TextSelection, TextView};
 use std::path::Path;
 
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
@@ -32,6 +31,7 @@ pub(super) struct FileViewerState {
     pub raw_mode: bool,
     pub truncated: bool,
     pub error: Option<String>,
+    pub selection_generation: u64,
     pub history: Vec<FileHistoryEntry>,
     pub forward_history: Vec<FileHistoryEntry>,
 }
@@ -58,6 +58,7 @@ impl FileViewerState {
             raw_mode: false,
             truncated: false,
             error: None,
+            selection_generation: 0,
             history: Vec::new(),
             forward_history: Vec::new(),
         }
@@ -177,6 +178,43 @@ pub(in crate::ui) fn build_file_context_menu(
     )
 }
 
+fn build_file_body_context_menu(
+    mut menu: PopupMenu,
+    owner: WeakEntity<Shell>,
+    selected_text: String,
+    full_content: String,
+    path: String,
+    line: Option<usize>,
+) -> PopupMenu {
+    if !selected_text.is_empty() {
+        let o_sel = owner.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Копировать")
+                .icon(IconName::Copy)
+                .on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected_text.clone()));
+                    let _ = o_sel.update(cx, |this, cx| {
+                        this.show_toast("Текст скопирован", false, window, cx);
+                    });
+                }),
+        );
+    }
+    let o_all = owner.clone();
+    menu = menu
+        .item(
+            PopupMenuItem::new("Копировать всё содержимое")
+                .icon(IconName::Copy)
+                .on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(full_content.clone()));
+                    let _ = o_all.update(cx, |this, cx| {
+                        this.show_toast("Содержимое файла скопировано", false, window, cx);
+                    });
+                }),
+        )
+        .separator();
+    build_file_context_menu(menu, owner, path, line, false)
+}
+
 fn is_markdown_path(path: &str) -> bool {
     matches!(
         Path::new(path)
@@ -241,6 +279,9 @@ fn read_file_preview(path: &Path) -> std::result::Result<(String, bool), String>
 
 impl Shell {
     pub(super) fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        TextSelection::clear(window, cx);
+        self.file_viewer.selection_generation =
+            self.file_viewer.selection_generation.wrapping_add(1);
         self.file_viewer.open = true;
         self.file_viewer.active_path = None;
         self.file_viewer.active_display.clear();
@@ -290,6 +331,9 @@ impl Shell {
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| full_path.to_string_lossy().replace('\\', "/"));
 
+        TextSelection::clear(window, cx);
+        self.file_viewer.selection_generation =
+            self.file_viewer.selection_generation.wrapping_add(1);
         self.file_viewer.open = true;
         self.file_viewer.active_path = Some(full_path.to_string_lossy().into_owned());
         self.file_viewer.active_display = display;
@@ -389,6 +433,9 @@ impl Shell {
     }
 
     pub(super) fn close_file_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        TextSelection::clear(window, cx);
+        self.file_viewer.selection_generation =
+            self.file_viewer.selection_generation.wrapping_add(1);
         self.file_viewer.open = false;
         if self.composer_popup_open {
             self.composer
@@ -726,7 +773,10 @@ impl Shell {
                                         } else {
                                             "Показать исходный текст (Plain)"
                                         })
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            TextSelection::clear(window, cx);
+                                            this.file_viewer.selection_generation =
+                                                this.file_viewer.selection_generation.wrapping_add(1);
                                             this.file_viewer.raw_mode = !this.file_viewer.raw_mode;
                                             this.file_viewer.body_scroll.scroll_to_item(0);
                                             cx.notify();
@@ -749,7 +799,10 @@ impl Shell {
                                         } else {
                                             "Показать исходный код SVG (XML)"
                                         })
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            TextSelection::clear(window, cx);
+                                            this.file_viewer.selection_generation =
+                                                this.file_viewer.selection_generation.wrapping_add(1);
                                             this.file_viewer.raw_mode = !this.file_viewer.raw_mode;
                                             this.file_viewer.body_scroll.scroll_to_item(0);
                                             cx.notify();
@@ -765,8 +818,9 @@ impl Shell {
                                     .ghost()
                                     .small()
                                     .tooltip("Посмотреть изменения этого файла в Git Diff")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         if let Some((folder, host, rel)) = diff_target.clone() {
+                                            TextSelection::clear(window, cx);
                                             this.file_viewer.open = false;
                                             this.open_git_diff(folder, host, cx);
                                             this.git_panel.selected_file = Some(rel);
@@ -789,13 +843,37 @@ impl Shell {
                                     } else {
                                         format!("{current} @{mention_rel} ")
                                     };
+                                    TextSelection::clear(window, cx);
                                     this.file_viewer.open = false;
                                     this.open_composer_popup_with(&next, window, cx);
                                 })),
                         )
+                        .when(self.file_viewer.content.is_some(), |row| {
+                            row.child(
+                                Button::new("fv-copy-content")
+                                    .icon(IconName::Copy)
+                                    .label("Копировать")
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Скопировать содержимое файла")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(content) = this.file_viewer.content.clone() {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                content,
+                                            ));
+                                            this.show_toast(
+                                                "Содержимое файла скопировано",
+                                                false,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new("fv-copy-path")
-                                .icon(IconName::Copy)
+                                .label("Путь")
                                 .ghost()
                                 .small()
                                 .tooltip("Скопировать полный путь")
@@ -1045,9 +1123,13 @@ impl Shell {
                     .into_any_element()
             } else if let Some(text) = &self.file_viewer.content {
                 let target_line = self.file_viewer.target_line;
+                let sel_gen = self.file_viewer.selection_generation;
                 let is_md = is_markdown_path(&self.file_viewer.active_display);
                 let render_as_md = is_md && target_line.is_none() && !self.file_viewer.raw_mode;
                 let lang = lang_for_extension(&self.file_viewer.active_display);
+                let body_menu_owner = cx.entity().downgrade();
+                let body_menu_content = text.clone();
+                let body_menu_path = active_full_path.clone();
                 if !render_as_md {
                     let highlights = highlight_lines(text, lang, colors);
                     let mut rows = div()
@@ -1058,6 +1140,25 @@ impl Shell {
                         .on_scroll(cx.listener(|_, _, _, cx| {
                             cx.notify();
                         }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.focus_handle.focus(window, cx);
+                            }),
+                        )
+                        .context_menu(move |menu, window, cx| {
+                            let selected = TextSelection::selected_text(window, cx)
+                                .trim()
+                                .to_string();
+                            build_file_body_context_menu(
+                                menu,
+                                body_menu_owner.clone(),
+                                selected,
+                                body_menu_content.clone(),
+                                body_menu_path.clone(),
+                                target_line,
+                            )
+                        })
                         .flex()
                         .flex_col()
                         .py_2()
@@ -1072,13 +1173,12 @@ impl Shell {
                         let line_ref = format!("{display_for_ref}:{ln}");
                         let line_ref_toast = line_ref.clone();
                         let line_hl = highlights.get(idx).cloned().unwrap_or_default();
-                        let code_el = if line_hl.is_empty() {
-                            line_text.to_owned().into_any_element()
-                        } else {
-                            StyledText::new(line_text.to_owned())
-                                .with_highlights(line_hl)
-                                .into_any_element()
-                        };
+                        let sel_id = SharedString::from(format!("fv-line-{sel_gen}-{idx}"));
+                        let mut code_sel = SelectableText::new(sel_id, line_text.to_owned())
+                            .document_order(1_000_000 + idx as u64);
+                        if !line_hl.is_empty() {
+                            code_sel = code_sel.highlights(line_hl);
+                        }
                         rows = rows.child(
                             div()
                                 .flex_shrink_0()
@@ -1135,9 +1235,10 @@ impl Shell {
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .cursor_text()
                                         .text_xs()
                                         .text_color(rgb(colors.text))
-                                        .child(code_el),
+                                        .child(code_sel),
                                 ),
                         );
                     }
@@ -1170,6 +1271,25 @@ impl Shell {
                         .on_scroll(cx.listener(|_, _, _, cx| {
                             cx.notify();
                         }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.focus_handle.focus(window, cx);
+                            }),
+                        )
+                        .context_menu(move |menu, window, cx| {
+                            let selected = TextSelection::selected_text(window, cx)
+                                .trim()
+                                .to_string();
+                            build_file_body_context_menu(
+                                menu,
+                                body_menu_owner.clone(),
+                                selected,
+                                body_menu_content.clone(),
+                                body_menu_path.clone(),
+                                target_line,
+                            )
+                        })
                         .child(
                             div()
                                 .p_5()
@@ -1177,7 +1297,10 @@ impl Shell {
                                 .text_sm()
                                 .line_height(relative(1.55))
                                 .child(
-                                    TextView::markdown("fv-markdown-rendered", md_text)
+                                    TextView::markdown(
+                                        SharedString::from(format!("fv-markdown-rendered-{sel_gen}")),
+                                        md_text,
+                                    )
                                         .on_link_click(move |url, event, window, cx| {
                                             let target = workspace_tools::parse_local_file_link(
                                                 url.as_str(),
@@ -1380,7 +1503,6 @@ impl Shell {
                     .shadow_2xl()
                     .flex()
                     .flex_col()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(header)
                     .child(
                         div()
@@ -1402,7 +1524,7 @@ impl Shell {
                             .text_xs()
                             .text_color(rgb(colors.muted))
                             .child(if in_preview {
-                                "Esc — закрыть · @В Composer — упомянуть · В IDE — открыть во внешнем редакторе"
+                                "Выделение мышью + Ctrl+C · ПКМ — копировать · Ctrl+F — поиск · Esc — закрыть"
                             } else {
                                 "↑↓ — выбор · Enter — предпросмотр · Esc — закрыть"
                             }),

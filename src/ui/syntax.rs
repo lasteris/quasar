@@ -758,9 +758,31 @@ pub(super) fn highlight_lines(
         .collect()
 }
 
+pub(super) fn highlight_text(
+    text: &str,
+    lang: &str,
+    colors: Palette,
+) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+    let style = lang_style(lang);
+    let mut in_block_comment = false;
+    let mut normalized = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if idx > 0 {
+            normalized.push('\n');
+        }
+        let offset = normalized.len();
+        normalized.push_str(line);
+        for (range, hl) in tokenize_line(line, lang, style, &mut in_block_comment, colors) {
+            spans.push((offset + range.start..offset + range.end, hl));
+        }
+    }
+    (normalized, spans)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::highlight_lines;
+    use super::{highlight_lines, highlight_text};
     use crate::appearance::Palette;
 
     const TEST_PALETTE: Palette = Palette {
@@ -813,6 +835,23 @@ mod tests {
                 assert!(line.is_char_boundary(r.start) && line.is_char_boundary(r.end));
                 last_end = r.end;
             }
+        }
+    }
+
+    #[test]
+    fn highlight_text_preserves_multiline_offsets_and_blank_lines() {
+        let src = "fn main() {\r\n\r\n    // Привет\r\n    let x = 42;\r\n}";
+        let (normalized, spans) = highlight_text(src, "rust", TEST_PALETTE);
+        assert_eq!(
+            normalized,
+            "fn main() {\n\n    // Привет\n    let x = 42;\n}"
+        );
+        assert!(!spans.is_empty());
+        let mut last_end = 0;
+        for (r, _) in &spans {
+            assert!(r.start >= last_end && r.start < r.end && r.end <= normalized.len());
+            assert!(normalized.is_char_boundary(r.start) && normalized.is_char_boundary(r.end));
+            last_end = r.end;
         }
     }
 }

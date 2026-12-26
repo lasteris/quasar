@@ -1,9 +1,8 @@
 use super::tool_badge_colors;
-use crate::ui::syntax::highlight_lines;
+use crate::ui::syntax::highlight_text;
 use crate::ui::*;
-use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TextView;
+use gpui_kit::base::{SelectableText, TextView};
 use quasar::format::{
     ChatDisplayItem, DiffLineKind, MarkdownSegment, ToolCategory, format_duration_short,
     format_timestamp, parse_tool_message, split_markdown_code_blocks,
@@ -1433,25 +1432,28 @@ pub(super) fn render_markdown_with_code_copy(
                     "md" => "markdown",
                     other => other,
                 };
-                let code_highlights = highlight_lines(&code, norm_lang, colors);
-                let mut code_col = div()
+                let (normalized_code, code_highlights) = highlight_text(&code, norm_lang, colors);
+                let mut code_sel = SelectableText::new(
+                    SharedString::from(format!("sel-{copy_key}")),
+                    normalized_code,
+                );
+                if !code_highlights.is_empty() {
+                    code_sel = code_sel.highlights(code_highlights);
+                }
+                let focus_owner = owner.clone();
+                let code_col = div()
                     .px_3()
                     .py_2()
-                    .flex()
-                    .flex_col()
+                    .cursor_text()
                     .text_size(font_size * 0.85)
-                    .line_height(relative(1.45));
-                for (li, line_text) in code.lines().enumerate() {
-                    let hl = code_highlights.get(li).cloned().unwrap_or_default();
-                    let el = if hl.is_empty() {
-                        line_text.to_owned().into_any_element()
-                    } else {
-                        StyledText::new(line_text.to_owned())
-                            .with_highlights(hl)
-                            .into_any_element()
-                    };
-                    code_col = code_col.child(div().text_color(rgb(colors.text)).child(el));
-                }
+                    .line_height(relative(1.45))
+                    .text_color(rgb(colors.text))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        let _ = focus_owner.update(cx, |this, cx| {
+                            this.focus_handle.focus(window, cx);
+                        });
+                    })
+                    .child(code_sel);
                 let code_for_copy = code;
                 let copy_key_for_click = copy_key.clone();
                 let copy_owner = owner.clone();

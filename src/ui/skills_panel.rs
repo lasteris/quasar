@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TextView;
+use gpui_kit::base::{TextSelection, TextView};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -578,7 +578,13 @@ impl Shell {
                         .overflow_hidden()
                         .rounded_lg()
                         .bg(rgb(colors.card))
-                        .child(
+                        .child({
+                            let skill_menu_owner = cx.entity().downgrade();
+                            let skill_menu_body = body_md.clone();
+                            let skill_md_id = SharedString::from(format!(
+                                "skill-markdown-preview-{}",
+                                skill.skill_file.to_string_lossy()
+                            ));
                             div()
                                 .id("skill-body-scroll")
                                 .size_full()
@@ -587,12 +593,62 @@ impl Shell {
                                 .on_scroll(cx.listener(|_, _, _, cx| {
                                     cx.notify();
                                 }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.focus_handle.focus(window, cx);
+                                    }),
+                                )
+                                .context_menu(move |mut menu, window, cx| {
+                                    let selected = TextSelection::selected_text(window, cx)
+                                        .trim()
+                                        .to_string();
+                                    if !selected.is_empty() {
+                                        let o_sel = skill_menu_owner.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new("Копировать")
+                                                .icon(IconName::Copy)
+                                                .on_click(move |_, window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(selected.clone()),
+                                                    );
+                                                    let _ = o_sel.update(cx, |this, cx| {
+                                                        this.show_toast(
+                                                            "Текст скопирован",
+                                                            false,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    let o_all = skill_menu_owner.clone();
+                                    let full = skill_menu_body.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Копировать SKILL.md")
+                                            .icon(IconName::Copy)
+                                            .on_click(move |_, window, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    full.clone(),
+                                                ));
+                                                let _ = o_all.update(cx, |this, cx| {
+                                                    this.show_toast(
+                                                        "SKILL.md скопирован",
+                                                        false,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                })
                                 .p_3()
                                 .pr_5()
                                 .child({
                                     let link_owner = cx.entity().downgrade();
                                     let skill_dir = skill.skill_dir.clone();
-                                    TextView::markdown("skill-markdown-preview", body_md)
+                                    TextView::markdown(skill_md_id, body_md)
                                         .on_link_click(move |url, event, window, cx| {
                                             let target = workspace_tools::parse_local_file_link(
                                                 url.as_str(),
@@ -625,8 +681,8 @@ impl Shell {
                                                 cx.open_url(url.as_str());
                                             }
                                         })
-                                }),
-                        )
+                                })
+                        })
                         .children(body_scrollbar)
                 })
                 .into_any_element()
@@ -682,7 +738,8 @@ impl Shell {
             .justify_center()
             .p_6()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                TextSelection::clear(window, cx);
                 this.skills_panel.open = false;
                 cx.notify();
             }))
@@ -708,7 +765,6 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
@@ -768,7 +824,8 @@ impl Shell {
                                             .label("×")
                                             .ghost()
                                             .small()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                TextSelection::clear(window, cx);
                                                 this.skills_panel.open = false;
                                                 cx.notify();
                                             })),
