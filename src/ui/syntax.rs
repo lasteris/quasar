@@ -714,6 +714,38 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+pub(super) fn lang_for_extension(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => "rust",
+        "js" | "mjs" | "cjs" => "javascript",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "jsx" => "jsx",
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "py" => "python",
+        "go" => "go",
+        "json" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "xml" | "html" | "svg" => "xml",
+        "css" | "scss" => "css",
+        "sql" => "sql",
+        "sh" | "bash" | "zsh" => "bash",
+        "ps1" => "powershell",
+        "md" | "markdown" | "mdx" => "markdown",
+        "c" | "h" => "c",
+        "cpp" | "hpp" | "cc" => "cpp",
+        "cs" => "csharp",
+        _ => "text",
+    }
+}
+
 pub(super) fn highlight_lines(
     text: &str,
     lang: &str,

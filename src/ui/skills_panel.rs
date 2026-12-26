@@ -59,39 +59,6 @@ impl SkillsPanel {
     }
 }
 
-fn render_vertical_scrollbar(handle: &ScrollHandle, colors: Palette) -> Option<Div> {
-    let scroll_max = handle.max_offset();
-    let scroll_view = handle.bounds().size;
-    let scroll_off = handle.offset();
-    if scroll_max.y > px(1.0) && scroll_view.height > px(1.0) {
-        let max_y = f32::from(scroll_max.y);
-        let view_h = f32::from(scroll_view.height);
-        let track_h = (view_h - 16.0).max(24.0);
-        let thumb_h = ((view_h / (view_h + max_y)) * track_h).clamp(28.0, track_h);
-        let progress = (-f32::from(scroll_off.y) / max_y).clamp(0.0, 1.0);
-        let thumb_top = progress * (track_h - thumb_h);
-        Some(
-            div()
-                .absolute()
-                .top_2()
-                .bottom_2()
-                .right_1()
-                .w(px(5.))
-                .rounded_full()
-                .child(
-                    div()
-                        .mt(px(thumb_top))
-                        .w(px(5.))
-                        .h(px(thumb_h))
-                        .rounded_full()
-                        .bg(rgb(colors.border)),
-                ),
-        )
-    } else {
-        None
-    }
-}
-
 fn global_skills_root() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(
@@ -622,7 +589,43 @@ impl Shell {
                                 }))
                                 .p_3()
                                 .pr_5()
-                                .child(TextView::markdown("skill-markdown-preview", body_md)),
+                                .child({
+                                    let link_owner = cx.entity().downgrade();
+                                    let skill_dir = skill.skill_dir.clone();
+                                    TextView::markdown("skill-markdown-preview", body_md)
+                                        .on_link_click(move |url, event, window, cx| {
+                                            let target = workspace_tools::parse_local_file_link(
+                                                url.as_str(),
+                                            )
+                                            .or_else(|| {
+                                                workspace_tools::parse_relative_file_link(
+                                                    url.as_str(),
+                                                    &skill_dir,
+                                                )
+                                            });
+                                            if let Some((path, line)) = target {
+                                                let open_external = event.modifiers().control
+                                                    || event.modifiers().platform;
+                                                let _ = link_owner.update(cx, |this, cx| {
+                                                    if open_external {
+                                                        workspace_tools::open_file_at_line_in_editor(
+                                                            "",
+                                                            &path,
+                                                            line,
+                                                            &this.workspace.settings.editor_command,
+                                                        );
+                                                    } else {
+                                                        this.skills_panel.open = false;
+                                                        this.open_file_preview(
+                                                            &path, line, window, cx,
+                                                        );
+                                                    }
+                                                });
+                                            } else {
+                                                cx.open_url(url.as_str());
+                                            }
+                                        })
+                                }),
                         )
                         .children(body_scrollbar)
                 })

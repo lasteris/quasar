@@ -1,10 +1,12 @@
 use super::tool_badge_colors;
+use crate::ui::syntax::highlight_lines;
 use crate::ui::*;
+use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TextView;
 use quasar::format::{
     ChatDisplayItem, DiffLineKind, MarkdownSegment, ToolCategory, format_duration_short,
-    format_timestamp, parse_tool_message, split_markdown_code_blocks, wrap_markdown_code_fence,
+    format_timestamp, parse_tool_message, split_markdown_code_blocks,
 };
 
 impl Shell {
@@ -1320,22 +1322,32 @@ fn make_link_handler(
     owner: WeakEntity<Shell>,
 ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
     move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
-        if let Some((path, line)) = workspace_tools::parse_local_file_link(url.as_str()) {
-            let open_external = event.modifiers().control || event.modifiers().platform;
-            let file_label = std::path::Path::new(&path)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.clone());
-            let _ = owner.update(cx, |this, cx| {
+        let open_external = event.modifiers().control || event.modifiers().platform;
+        let _ = owner.update(cx, |this, cx| {
+            let folder = this
+                .workspace
+                .selected_chat
+                .as_ref()
+                .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
+                .and_then(|c| c.folders.first())
+                .map(String::as_str)
+                .unwrap_or("");
+            let target = workspace_tools::parse_local_file_link(url.as_str()).or_else(|| {
+                if folder.is_empty() {
+                    None
+                } else {
+                    workspace_tools::parse_relative_file_link(
+                        url.as_str(),
+                        std::path::Path::new(folder),
+                    )
+                }
+            });
+            if let Some((path, line)) = target {
+                let file_label = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
                 if open_external {
-                    let folder = this
-                        .workspace
-                        .selected_chat
-                        .as_ref()
-                        .and_then(|id| this.workspace.chats.iter().find(|c| &c.id == id))
-                        .and_then(|c| c.folders.first())
-                        .map(String::as_str)
-                        .unwrap_or("");
                     workspace_tools::open_file_at_line_in_editor(
                         folder,
                         &path,
@@ -1350,10 +1362,10 @@ fn make_link_handler(
                 } else {
                     this.open_file_preview(&path, line, window, cx);
                 }
-            });
-        } else {
-            cx.open_url(url.as_str());
-        }
+            } else {
+                cx.open_url(url.as_str());
+            }
+        });
     }
 }
 
@@ -1398,12 +1410,48 @@ pub(super) fn render_markdown_with_code_copy(
             MarkdownSegment::CodeBlock { language, code } => {
                 let copy_key = format!("{id_prefix}-code-{seg_idx}");
                 let is_copied = copied_id == Some(copy_key.as_str());
-                let lang_label = language
+                let raw_lang = language
                     .as_deref()
-                    .filter(|l| !l.is_empty())
-                    .unwrap_or("код")
-                    .to_owned();
-                let fenced = wrap_markdown_code_fence(language.as_deref(), &code);
+                    .map(|l| l.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let lang_label = if raw_lang.is_empty() {
+                    "код".to_owned()
+                } else {
+                    raw_lang.clone()
+                };
+                let norm_lang = match raw_lang.as_str() {
+                    "rs" => "rust",
+                    "js" | "mjs" | "cjs" => "javascript",
+                    "ts" | "mts" | "cts" => "typescript",
+                    "py" => "python",
+                    "sh" | "shell" | "zsh" => "bash",
+                    "ps" | "ps1" => "powershell",
+                    "yml" => "yaml",
+                    "kt" => "kotlin",
+                    "c++" | "cc" => "cpp",
+                    "cs" => "csharp",
+                    "md" => "markdown",
+                    other => other,
+                };
+                let code_highlights = highlight_lines(&code, norm_lang, colors);
+                let mut code_col = div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .text_size(font_size * 0.85)
+                    .line_height(relative(1.45));
+                for (li, line_text) in code.lines().enumerate() {
+                    let hl = code_highlights.get(li).cloned().unwrap_or_default();
+                    let el = if hl.is_empty() {
+                        line_text.to_owned().into_any_element()
+                    } else {
+                        StyledText::new(line_text.to_owned())
+                            .with_highlights(hl)
+                            .into_any_element()
+                    };
+                    code_col = code_col.child(div().text_color(rgb(colors.text)).child(el));
+                }
                 let code_for_copy = code;
                 let copy_key_for_click = copy_key.clone();
                 let copy_owner = owner.clone();
@@ -1457,17 +1505,7 @@ pub(super) fn render_markdown_with_code_copy(
                                         }),
                                 ),
                         )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .text_size(font_size)
-                                .line_height(relative(line_height_rel))
-                                .child(TextView::markdown(
-                                    SharedString::from(format!("{copy_key}-md")),
-                                    fenced,
-                                )),
-                        ),
+                        .child(code_col),
                 );
             }
         }

@@ -1,4 +1,6 @@
 use super::*;
+use crate::ui::syntax::{highlight_lines, lang_for_extension};
+use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Theme;
 use quasar::format::{
@@ -532,7 +534,18 @@ impl Shell {
             );
         }
 
-        row.into_any_element()
+        let menu_owner = cx.entity().downgrade();
+        let menu_path = file.path.clone();
+        row.context_menu(move |menu, _, _| {
+            crate::ui::file_viewer::build_file_context_menu(
+                menu,
+                menu_owner.clone(),
+                menu_path.clone(),
+                None,
+                true,
+            )
+        })
+        .into_any_element()
     }
 
     fn render_native_diff(&self, colors: Palette, mono_font: SharedString) -> AnyElement {
@@ -605,6 +618,7 @@ impl Shell {
                 );
             }
 
+            let sec_lang = lang_for_extension(&section.path);
             let mut lines_col = div().flex().flex_col().py_1();
             for line in &section.lines {
                 if rendered >= MAX_RENDER_LINES {
@@ -686,13 +700,19 @@ impl Shell {
                                         .text_color(rgb(gutter_fg))
                                         .child(gutter_char),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(rgb(text_fg))
-                                        .child(line.text.clone()),
-                                ),
+                                .child(div().flex_1().min_w_0().text_color(rgb(text_fg)).child({
+                                    let hl = highlight_lines(&line.text, sec_lang, colors)
+                                        .into_iter()
+                                        .next()
+                                        .unwrap_or_default();
+                                    if hl.is_empty() {
+                                        line.text.clone().into_any_element()
+                                    } else {
+                                        StyledText::new(line.text.clone())
+                                            .with_highlights(hl)
+                                            .into_any_element()
+                                    }
+                                })),
                         );
                     }
                 }

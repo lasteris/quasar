@@ -943,7 +943,9 @@ impl Shell {
                     return;
                 }
                 "f" => {
-                    if self.loaded && self.workspace.selected_chat.is_some() {
+                    if self.file_viewer.open && self.file_viewer.active_path.is_some() {
+                        self.open_file_viewer_find(window, cx);
+                    } else if self.loaded && self.workspace.selected_chat.is_some() {
                         self.open_find(window, cx);
                     }
                     return;
@@ -1284,11 +1286,16 @@ impl Shell {
         } else {
             self.palette_selected.min(entries.len() - 1)
         };
+        let palette_scrollbar = render_vertical_scrollbar(&self.palette_scroll, colors);
         let mut list = div()
             .id("palette-list")
             .max_h(px(360.))
             .overflow_y_scroll()
             .track_scroll(&self.palette_scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| {
+                cx.notify();
+            }))
+            .pr_2()
             .flex()
             .flex_col()
             .gap_1();
@@ -1414,7 +1421,13 @@ impl Shell {
                                     })),
                             ),
                     )
-                    .child(div().p_2().child(list))
+                    .child(
+                        div()
+                            .relative()
+                            .p_2()
+                            .child(list)
+                            .children(palette_scrollbar),
+                    )
                     .child(
                         div()
                             .px_4()

@@ -1,4 +1,4 @@
-use crate::ui::syntax::highlight_lines;
+use crate::ui::syntax::{highlight_lines, lang_for_extension};
 use crate::ui::*;
 use gpui_kit::StyledText;
 use gpui_kit::assets::IconName;
@@ -17,7 +17,11 @@ pub(super) struct FileHistoryEntry {
 
 pub(super) struct FileViewerState {
     pub open: bool,
+    pub expanded: bool,
     pub filter_input: Entity<InputState>,
+    pub find_open: bool,
+    pub find_input: Entity<InputState>,
+    pub find_cursor: usize,
     pub selected: usize,
     pub list_scroll: ScrollHandle,
     pub body_scroll: ScrollHandle,
@@ -36,9 +40,14 @@ impl FileViewerState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Найти файл в проекте…"));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск в файле…"));
         Self {
             open: false,
+            expanded: false,
             filter_input,
+            find_open: false,
+            find_input,
+            find_cursor: 0,
             selected: 0,
             list_scroll: ScrollHandle::new(),
             body_scroll: ScrollHandle::new(),
@@ -201,37 +210,6 @@ fn is_raster_image_path(path: &str) -> bool {
     )
 }
 
-fn lang_for_extension(path: &str) -> &'static str {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "rs" => "rust",
-        "js" | "mjs" | "cjs" => "javascript",
-        "ts" | "mts" | "cts" => "typescript",
-        "tsx" => "tsx",
-        "jsx" => "jsx",
-        "java" => "java",
-        "kt" | "kts" => "kotlin",
-        "py" => "python",
-        "go" => "go",
-        "json" => "json",
-        "toml" => "toml",
-        "yaml" | "yml" => "yaml",
-        "xml" | "html" | "svg" => "xml",
-        "css" | "scss" => "css",
-        "sql" => "sql",
-        "sh" | "bash" | "zsh" => "bash",
-        "ps1" => "powershell",
-        "md" => "markdown",
-        "c" | "h" => "c",
-        "cpp" | "hpp" | "cc" => "cpp",
-        _ => "text",
-    }
-}
-
 fn read_file_preview(path: &Path) -> std::result::Result<(String, bool), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Не удалось открыть файл: {e}"))?;
     if !meta.is_file() {
@@ -269,6 +247,8 @@ impl Shell {
         self.file_viewer.target_line = None;
         self.file_viewer.content = None;
         self.file_viewer.raw_mode = false;
+        self.file_viewer.find_open = false;
+        self.file_viewer.find_cursor = 0;
         self.file_viewer.truncated = false;
         self.file_viewer.error = None;
         self.file_viewer.history.clear();
@@ -451,6 +431,67 @@ impl Shell {
         matches
     }
 
+    pub(super) fn open_file_viewer_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_viewer.open || self.file_viewer.active_path.is_none() {
+            return;
+        }
+        self.file_viewer.find_open = true;
+        self.file_viewer.find_cursor = 0;
+        self.file_viewer
+            .find_input
+            .update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn close_file_viewer_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_viewer.find_open = false;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn file_viewer_find_matches(&self, query: &str) -> Vec<usize> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let Some(text) = &self.file_viewer.content else {
+            return Vec::new();
+        };
+        text.lines()
+            .enumerate()
+            .filter_map(|(idx, line)| line.to_lowercase().contains(&q).then_some(idx))
+            .collect()
+    }
+
+    pub(super) fn file_viewer_scroll_to_match(&mut self, cx: &App) {
+        let query = self.file_viewer.find_input.read(cx).value().to_string();
+        let matches = self.file_viewer_find_matches(&query);
+        if let Some(&line_idx) = matches.get(self.file_viewer.find_cursor % matches.len().max(1)) {
+            self.file_viewer
+                .body_scroll
+                .scroll_to_item(line_idx.saturating_sub(4));
+        }
+    }
+
+    pub(super) fn step_file_viewer_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let query = self.file_viewer.find_input.read(cx).value().to_string();
+        let matches = self.file_viewer_find_matches(&query);
+        if matches.is_empty() {
+            return;
+        }
+        let len = matches.len();
+        self.file_viewer.find_cursor = if forward {
+            (self.file_viewer.find_cursor + 1) % len
+        } else {
+            (self.file_viewer.find_cursor + len - 1) % len
+        };
+        let target = matches[self.file_viewer.find_cursor % len];
+        self.file_viewer
+            .body_scroll
+            .scroll_to_item(target.saturating_sub(4));
+        cx.notify();
+    }
+
     pub(super) fn handle_file_viewer_key(
         &mut self,
         key: &str,
@@ -462,12 +503,24 @@ impl Shell {
             return false;
         }
         if key == "escape" {
-            self.close_file_viewer(window, cx);
+            if self.file_viewer.find_open {
+                self.close_file_viewer_find(window, cx);
+            } else {
+                self.close_file_viewer(window, cx);
+            }
             return true;
         }
         if self.file_viewer.active_path.is_some() {
+            if self.file_viewer.find_open && key == "enter" {
+                self.step_file_viewer_find(true, cx);
+                return true;
+            }
             match key {
-                "backspace" if !alt && !self.file_viewer.history.is_empty() => {
+                "backspace"
+                    if !alt
+                        && !self.file_viewer.find_open
+                        && !self.file_viewer.history.is_empty() =>
+                {
                     self.file_viewer_go_back(window, cx);
                     return true;
                 }
@@ -778,6 +831,25 @@ impl Shell {
                                 })),
                         )
                         .child(
+                            Button::new("fv-toggle-expand")
+                                .label(if self.file_viewer.expanded {
+                                    "⤡"
+                                } else {
+                                    "⤢"
+                                })
+                                .ghost()
+                                .small()
+                                .tooltip(if self.file_viewer.expanded {
+                                    "Обычный размер окна"
+                                } else {
+                                    "Развернуть окно шире"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.file_viewer.expanded = !this.file_viewer.expanded;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
                             Button::new("fv-close")
                                 .label("Esc")
                                 .ghost()
@@ -824,32 +896,104 @@ impl Shell {
         } else {
             &self.file_viewer.list_scroll
         };
-        let scroll_max = active_scroll.max_offset();
-        let scroll_view = active_scroll.bounds().size;
-        let scroll_off = active_scroll.offset();
-        let scrollbar = if scroll_max.y > px(1.0) && scroll_view.height > px(1.0) {
-            let max_y = f32::from(scroll_max.y);
-            let view_h = f32::from(scroll_view.height);
-            let track_h = (view_h - 16.0).max(24.0);
-            let thumb_h = ((view_h / (view_h + max_y)) * track_h).clamp(28.0, track_h);
-            let progress = (-f32::from(scroll_off.y) / max_y).clamp(0.0, 1.0);
-            let thumb_top = progress * (track_h - thumb_h);
+        let scrollbar = render_vertical_scrollbar(active_scroll, colors);
+        let find_query = if in_preview && self.file_viewer.find_open {
+            self.file_viewer
+                .find_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_lowercase()
+        } else {
+            String::new()
+        };
+        let find_matches = if in_preview && self.file_viewer.find_open {
+            self.file_viewer_find_matches(&find_query)
+        } else {
+            Vec::new()
+        };
+        let active_find_line = if find_matches.is_empty() {
+            None
+        } else {
+            Some(find_matches[self.file_viewer.find_cursor % find_matches.len()])
+        };
+        let fv_find_overlay: Option<AnyElement> = if in_preview && self.file_viewer.find_open {
+            let match_count = find_matches.len();
+            let status_label = if find_query.is_empty() {
+                "Поиск…".to_owned()
+            } else if match_count == 0 {
+                "0".to_owned()
+            } else {
+                format!(
+                    "{} / {match_count}",
+                    (self.file_viewer.find_cursor % match_count) + 1
+                )
+            };
             Some(
                 div()
+                    .id("fv-floating-find")
+                    .occlude()
                     .absolute()
-                    .top_2()
-                    .bottom_2()
-                    .right_1()
-                    .w(px(5.))
-                    .rounded_full()
+                    .top(px(10.))
+                    .right(px(18.))
+                    .w(px(300.))
+                    .px_2p5()
+                    .py_1()
+                    .rounded_xl()
+                    .bg(rgb(colors.elevated))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .shadow_xl()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
                     .child(
                         div()
-                            .mt(px(thumb_top))
-                            .w(px(5.))
-                            .h(px(thumb_h))
-                            .rounded_full()
-                            .bg(rgb(colors.border)),
-                    ),
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.file_viewer.find_input)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(if !find_query.is_empty() && match_count == 0 {
+                                colors.error_text
+                            } else {
+                                colors.muted
+                            }))
+                            .child(status_label),
+                    )
+                    .child(
+                        Button::new("fv-find-prev")
+                            .label("↑")
+                            .ghost()
+                            .xsmall()
+                            .disabled(match_count == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_file_viewer_find(false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("fv-find-next")
+                            .label("↓")
+                            .ghost()
+                            .xsmall()
+                            .disabled(match_count == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_file_viewer_find(true, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("fv-find-close")
+                            .label("×")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_file_viewer_find(window, cx);
+                            })),
+                    )
+                    .into_any_element(),
             )
         } else {
             None
@@ -922,6 +1066,9 @@ impl Shell {
                     for (idx, line_text) in text.lines().enumerate() {
                         let ln = idx + 1;
                         let is_target = target_line == Some(ln);
+                        let is_find_match = !find_query.is_empty()
+                            && line_text.to_lowercase().contains(&find_query);
+                        let is_active_find = active_find_line == Some(idx);
                         let line_ref = format!("{display_for_ref}:{ln}");
                         let line_ref_toast = line_ref.clone();
                         let line_hl = highlights.get(idx).cloned().unwrap_or_default();
@@ -939,7 +1086,15 @@ impl Shell {
                                 .py(px(1.))
                                 .flex()
                                 .gap_3()
-                                .when(is_target, |r| {
+                                .when(is_active_find, |r| {
+                                    r.bg(rgb(colors.amber_bg))
+                                        .border_l_2()
+                                        .border_color(rgb(colors.warning))
+                                })
+                                .when(!is_active_find && is_find_match, |r| {
+                                    r.bg(rgb(colors.brand_soft))
+                                })
+                                .when(!is_active_find && !is_find_match && is_target, |r| {
                                     r.bg(rgb(colors.brand_soft))
                                         .border_l_2()
                                         .border_color(rgb(colors.brand))
@@ -1198,9 +1353,9 @@ impl Shell {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(56.))
+            .pt(px(if self.file_viewer.expanded { 24. } else { 56. }))
             .px_6()
-            .pb_6()
+            .pb(px(24.))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_file_viewer(window, cx);
@@ -1209,10 +1364,10 @@ impl Shell {
                 div()
                     .id("fv-dialog")
                     .occlude()
-                    .w(px(900.))
-                    .max_w_full()
-                    .h(px(640.))
-                    .max_h_full()
+                    .when(self.file_viewer.expanded, |d| d.size_full())
+                    .when(!self.file_viewer.expanded, |d| {
+                        d.w(px(900.)).max_w_full().h(px(640.)).max_h_full()
+                    })
                     .rounded_2xl()
                     .overflow_hidden()
                     .bg(linear_gradient(
@@ -1234,7 +1389,8 @@ impl Shell {
                             .min_h_0()
                             .overflow_hidden()
                             .child(body)
-                            .children(scrollbar),
+                            .children(scrollbar)
+                            .children(fv_find_overlay),
                     )
                     .child(
                         div()

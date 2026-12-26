@@ -615,36 +615,7 @@ impl Shell {
         } else {
             None
         };
-        let scroll_max = self.projects_scroll.max_offset();
-        let scroll_view = self.projects_scroll.bounds().size;
-        let scroll_off = self.projects_scroll.offset();
-        let scrollbar = if scroll_max.y > px(1.0) && scroll_view.height > px(1.0) {
-            let max_y = f32::from(scroll_max.y);
-            let view_h = f32::from(scroll_view.height);
-            let track_h = (view_h - 16.0).max(24.0);
-            let thumb_h = ((view_h / (view_h + max_y)) * track_h).clamp(28.0, track_h);
-            let progress = (-f32::from(scroll_off.y) / max_y).clamp(0.0, 1.0);
-            let thumb_top = progress * (track_h - thumb_h);
-            Some(
-                div()
-                    .absolute()
-                    .top_2()
-                    .bottom_2()
-                    .right_1()
-                    .w(px(5.))
-                    .rounded_full()
-                    .child(
-                        div()
-                            .mt(px(thumb_top))
-                            .w(px(5.))
-                            .h(px(thumb_h))
-                            .rounded_full()
-                            .bg(rgb(colors.border)),
-                    ),
-            )
-        } else {
-            None
-        };
+        let scrollbar = render_vertical_scrollbar(&self.projects_scroll, colors);
         let mut list = div()
             .id("project-tree")
             .size_full()
