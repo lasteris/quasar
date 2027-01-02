@@ -19,7 +19,7 @@ jobs:
       - run: cargo test --no-default-features --locked
       - run: ./scripts/build.ps1 -Check
       - run: ./scripts/build.ps1 -Release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Quasar-Windows
           path: |
